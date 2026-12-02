@@ -1,0 +1,90 @@
+# Builds an installable debug APK from a clean clone, exactly as docs/BUILDING.md section 3 does it,
+# and uploads it as an artifact. Run it by hand: Actions -> apk -> Run workflow.
+# ⚠ A debug APK is signed with the runner's debug key: uninstall any other build of Nightmare first
+# (that deletes its downloaded models), or Android refuses to install over it.
+name: apk
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Bản Việt hóa: viet-hoa.patch được tải lên thư mục gốc của repo.
+      - name: Apply viet-hoa.patch
+        run: |
+          # ⚠ Tải lên từ điện thoại, tên file có thể bị thêm tiền tố (…_viet-hoa.patch).
+          P=$(ls *viet-hoa*.patch | head -1)
+          echo "applying $P"
+          git apply --whitespace=nowarn "$P"
+          echo "viet-hoa.patch applied"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Foxlet's build calls `python` (tools/foxlet-overrides.patch).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build patch unzip
+          rustup target add aarch64-linux-android
+
+      # The packages docs/BUILDING.md section 2 lists.
+      - name: Android SDK packages
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          "$SDKM" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "cmake;4.1.2" \
+                  "ndk;27.2.12479018" "ndk;27.0.12077973" "ndk;29.0.14206865" >/dev/null
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Cache vendor sources
+        uses: actions/cache@v4
+        with:
+          path: backend/3rdparty
+          key: backend-3rdparty-${{ hashFiles('backend/deps.lock', 'backend/qairt-*.sha256', 'backend/patches/**') }}
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ hashFiles('backend/deps.lock') }}
+
+      - name: Backend
+        run: bash backend/build.sh
+
+      - name: QNN headers, QuickJS, Foxlet, prebuilt assets
+        run: |
+          python3 backend/fetch_qairt.py --app-headers
+          bash tools/fetch_quickjs.sh
+          bash tools/build_foxlet.sh
+          bash tools/fetch_prebuilt_assets.sh
+
+      - name: Unit tests (locales, prompt translation)
+        run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*LocaleParityTest' --tests '*PromptTranslateTest'
+
+      - name: APK
+        run: bash ./gradlew --no-daemon assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightmare-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
