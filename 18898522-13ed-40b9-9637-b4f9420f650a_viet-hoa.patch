@@ -1,0 +1,1959 @@
+diff --git a/app/src/main/java/com/abrah/nightmare/HarnessOps.kt b/app/src/main/java/com/abrah/nightmare/HarnessOps.kt
+index 5c28397..86db30e 100644
+--- a/app/src/main/java/com/abrah/nightmare/HarnessOps.kt
++++ b/app/src/main/java/com/abrah/nightmare/HarnessOps.kt
+@@ -1475,6 +1475,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
+             "ru" to "старый моряк с седой бородой, драматичный свет, портрет",
+             "zh" to "一只可爱的小猫坐在草地上，阳光明媚，高清，8k",
+             "zh" to "穿着汉服的女孩，(樱花:1.3)，古风，精致的面部",
++            "vi" to "nữ thần xinh đẹp, (tóc dài màu bạc:1.2), áo dài trắng, bay giữa mây, 8k",
++            "vi" to "cô gái mặc hán phục, hoa sen, ánh trăng, phong cách anime",
+         )
+         for ((code, text) in cases) {
+             val source = PromptTranslate.Source.entries.firstOrNull { it.code == code }
+diff --git a/app/src/main/java/com/abrah/nightmare/HarnessViewModel.kt b/app/src/main/java/com/abrah/nightmare/HarnessViewModel.kt
+index a088611..92420c3 100644
+--- a/app/src/main/java/com/abrah/nightmare/HarnessViewModel.kt
++++ b/app/src/main/java/com/abrah/nightmare/HarnessViewModel.kt
+@@ -4143,8 +4143,11 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
+             val here = tr.installed(ctx, src)
+             com.abrah.nightmare.ui.ToolRow(
+                 label = ctx.getString(
+-                    if (src == com.abrah.nightmare.PromptTranslate.Source.RU) com.abrah.nightmare.R.string.translate_ru
+-                    else com.abrah.nightmare.R.string.translate_zh,
++                    when (src) {
++                        com.abrah.nightmare.PromptTranslate.Source.RU -> com.abrah.nightmare.R.string.translate_ru
++                        com.abrah.nightmare.PromptTranslate.Source.ZH -> com.abrah.nightmare.R.string.translate_zh
++                        com.abrah.nightmare.PromptTranslate.Source.VI -> com.abrah.nightmare.R.string.translate_vi
++                    },
+                 ),
+                 bytes = src.bytes,
+                 installed = here,
+diff --git a/app/src/main/java/com/abrah/nightmare/PromptTranslate.kt b/app/src/main/java/com/abrah/nightmare/PromptTranslate.kt
+index ec414c5..36daa76 100644
+--- a/app/src/main/java/com/abrah/nightmare/PromptTranslate.kt
++++ b/app/src/main/java/com/abrah/nightmare/PromptTranslate.kt
+@@ -10,8 +10,8 @@ import kotlinx.coroutines.sync.withLock
+ import java.io.File
+ 
+ /**
+- * ⭐⭐⭐ **Russian / Chinese prompts → English, on the phone** (the user's ask,
+- * 2026-09-26). SD 1.5 and SDXL read prompts through CLIP, which is English-only.
++ * ⭐⭐⭐ **Russian / Chinese / Vietnamese prompts → English, on the phone** (the
++ * user's ask, 2026-09-26; Vietnamese 2026-12-03). SD 1.5 and SDXL read prompts through CLIP, which is English-only.
+  *
+  * ⭐ Firefox Translations' own models (Mozilla, MPL-2.0) on the Bergamot/Marian
+  * engine, through Foxlet (`yinvoke/foxlet-translate`, MIT, built from source —
+@@ -27,7 +27,18 @@ object PromptTranslate {
+      * Hugging Face so the app's mirror setting covers them ([BASE]). Sizes are
+      * the integrity check, read off the repo 2026-09-26.
+      */
+-    enum class Source(val code: String, val dirName: String, val files: List<Pair<String, Long>>) {
++    enum class Source(
++        val code: String,
++        val dirName: String,
++        val files: List<Pair<String, Long>>,
++        /**
++         * ⭐ Where each file comes from when it is NOT on the app's own Hugging Face
++         * repo ([BASE]): file name → full URL. Vietnamese is the one such model
++         * (2026-12-03): Mozilla's vi→en 1.0, fetched straight from Firefox's
++         * Remote Settings CDN, unmodified. Empty = every file under [BASE].
++         */
++        val urls: Map<String, String> = emptyMap(),
++    ) {
+         RU(
+             "ru", "ruen",
+             listOf(
+@@ -43,8 +54,30 @@ object PromptTranslate {
+                 "lex.50.50.zhen.s2t.bin" to 9_219_192L,
+                 "vocab.zhen.spm" to 1_359_697L,
+             ),
++        ),
++        /**
++         * ⭐⭐ Vietnamese → English (2026-12-03). Mozilla's Firefox Translations
++         * vi→en v1.0 (MPL-2.0). Sizes and locations read off Remote Settings
++         * (`main/translations-models`) the same day; SHA-256 of each file:
++         * model de4bf2b9…a7a5f4, lex 3a071ed3…e8851b, vocab cb152765…0fc0939.
++         */
++        VI(
++            "vi", "vien",
++            listOf(
++                "model.vien.intgemm.alphas.bin" to 17_141_051L,
++                "lex.50.50.vien.s2t.bin" to 3_910_184L,
++                "vocab.vien.spm" to 757_250L,
++            ),
++            mapOf(
++                "model.vien.intgemm.alphas.bin" to MOZILLA_CDN + "main-workspace/translations-models/ac5d5553-78cd-4b5a-846a-a51c07f148e3.bin",
++                "lex.50.50.vien.s2t.bin" to MOZILLA_CDN + "main-workspace/translations-models/32d8a39d-acdd-4511-926e-b106875ae125.bin",
++                "vocab.vien.spm" to MOZILLA_CDN + "main-workspace/translations-models/e182522d-4844-453c-81ba-7360522f7c1d.spm",
++            ),
+         );
+ 
++        /** ⚠ The file's own URL, so [install] never has to know which model is which. */
++        fun urlOf(name: String): String = urls[name] ?: (BASE + "$dirName/$name")
++
+         val bytes: Long get() = files.sumOf { it.second }
+ 
+         /** ⭐ The one-download latch's id, as a checkpoint's is its own id. */
+@@ -54,31 +87,88 @@ object PromptTranslate {
+     /** ⚠ A Hugging Face URL, so [Prefs.apply] swaps in the mirror like every model. */
+     const val BASE = "https://huggingface.co/AbrahamPJ/nightmare-translate/resolve/main/"
+ 
++    /** Firefox Remote Settings' attachment CDN (`capabilities.attachments.base_url`). */
++    const val MOZILLA_CDN = "https://firefox-settings-attachments.cdn.mozilla.net/"
++
+     /**
+      * ⭐ Which language a prompt is in, read off its CHARACTERS — Cyrillic is
+-     * Russian, Han is Chinese. No model, so the button can appear the moment the
+-     * text qualifies. Null when there is nothing to translate.
++     * Russian, Han is Chinese, Vietnamese tone and vowel marks are Vietnamese.
++     * No model, so the button can appear the moment the text qualifies. Null
++     * when there is nothing to translate.
++     *
++     * ⚠ Vietnamese is written in Latin letters, so it is told apart by its
++     * marks: one letter only Vietnamese uses (đ, ă, ơ, ư, ĩ, ũ and every letter
++     * of Latin Extended Additional, ạ ả ấ … ỹ) is enough; letters French or
++     * Spanish share (à á â ã è é ê ì í ò ó ô õ ù ú ý) need two, so "café" alone
++     * does not offer a translation.
+      */
+     fun detect(text: String): Source? {
+         var cyrillic = 0
+         var han = 0
++        var viStrong = 0
++        var viWeak = 0
++        val t = nfc(text)
+         var i = 0
+-        while (i < text.length) {
+-            val cp = text.codePointAt(i)
++        while (i < t.length) {
++            val cp = t.codePointAt(i)
+             when (Character.UnicodeScript.of(cp)) {
+                 Character.UnicodeScript.CYRILLIC -> cyrillic++
+                 Character.UnicodeScript.HAN -> han++
+-                else -> {}
++                else -> when {
++                    isVietnameseStrong(cp) -> viStrong++
++                    isVietnameseWeak(cp) -> viWeak++
++                }
+             }
+             i += Character.charCount(cp)
+         }
+         return when {
+-            cyrillic == 0 && han == 0 -> null
+-            han >= cyrillic -> Source.ZH
+-            else -> Source.RU
++            cyrillic > 0 || han > 0 -> if (han >= cyrillic) Source.ZH else Source.RU
++            viStrong > 0 || viWeak >= 2 -> Source.VI
++            else -> null
+         }
+     }
+ 
++    private fun nfc(s: String): String = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC)
++
++    /** Letters no other common prompt language uses. */
++    private fun isVietnameseStrong(cp: Int): Boolean =
++        cp in 0x1EA0..0x1EF9 || cp in VI_STRONG
++
++    /** Accented letters Vietnamese shares with French, Spanish or Portuguese. */
++    private fun isVietnameseWeak(cp: Int): Boolean = cp in VI_WEAK
++
++    private val VI_STRONG = "đĐăĂơƠưƯĩĨũŨ".codePoints().toArray().toHashSet()
++    private val VI_WEAK = "àáâãèéêìíòóôõùúýÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝ".codePoints().toArray().toHashSet()
++
++    /**
++     * ⚠ Common Vietnamese words that carry NO mark ("hoa sen", "tóc xanh"'s
++     * "xanh"), translated too once the prompt is Vietnamese. Words that are also
++     * English ("an", "may", "the", "ban", "cam") are deliberately absent, so an
++     * English tag beside Vietnamese text is never sent to the translator.
++     */
++    private val VI_BARE_WORDS = setOf(
++        "con", "hoa", "sen", "anh", "em", "xanh", "tim", "cho", "nha", "cao", "hai", "ba", "bon",
++        "sao", "va", "voi", "trong", "theo", "xa", "gian", "tre", "chim", "nhung", "nhieu", "mot",
++    )
++
++    /** ⭐ Does this one comma piece need the translator, given the prompt's language? */
++    private fun needsTranslation(core: String, source: Source): Boolean {
++        if (core.isBlank()) return false
++        // ⚠ As before Vietnamese existed: Russian and Chinese prompts translate their
++        // Cyrillic and Han pieces only.
++        if (source != Source.VI) return detect(core).let { it == Source.RU || it == Source.ZH }
++        // ⚠ `<lora:name:0.8>` and embedding names pass through as typed.
++        if ('<' in core || '>' in core) return false
++        val t = nfc(core)
++        var i = 0
++        while (i < t.length) {
++            val cp = t.codePointAt(i)
++            if (isVietnameseStrong(cp) || isVietnameseWeak(cp)) return true
++            i += Character.charCount(cp)
++        }
++        return t.lowercase().split(Regex("[^a-z]+")).any { it in VI_BARE_WORDS }
++    }
++
+     fun dir(context: Context, source: Source): File =
+         File(ModelCatalog.root(context), "translate/${source.dirName}")
+ 
+@@ -107,7 +197,7 @@ object PromptTranslate {
+             if (target.length() != size) {
+                 val part = File(dir, "$name.part")
+                 val base = before
+-                UpscalerCatalog.download(BASE + "${source.dirName}/$name", part, size, { p ->
++                UpscalerCatalog.download(source.urlOf(name), part, size, { p ->
+                     onProgress(ModelInstaller.Progress(p.phase, base + p.done, source.bytes))
+                 }, isCancelled)
+                 if (part.length() != size) {
+@@ -132,7 +222,7 @@ object PromptTranslate {
+     private var client: Foxlet? = null
+ 
+     /**
+-     * ⭐⭐ [prompt] with every Russian or Chinese PIECE in English, and nothing
++     * ⭐⭐ [prompt] with every Russian, Chinese or Vietnamese PIECE in English, and nothing
+      * else touched.
+      *
+      * ⚠⚠ A prompt is a comma list with weights — `(красная шляпа:1.3), 8k` — and
+@@ -145,12 +235,21 @@ object PromptTranslate {
+     suspend fun translate(context: Context, prompt: String, source: Source): String = lock.withLock {
+         val foxlet = client ?: Foxlet.create(context.applicationContext).also { client = it }
+         val model = ExternalModel(LanguagePair(source.code, "en"), ModelFiles.fromDirectory(dir(context, source)))
+-        val pieces = splitPrompt(prompt)
+-        val todo = pieces.withIndex().filter { (_, p) -> p is Piece.Text && detect(p.core) != null }
++        // ⚠ Vietnamese typed with combining marks (some keyboards) reads as NFC to the model.
++        val pieces = splitPrompt(if (source == Source.VI) nfc(prompt) else prompt)
++        val todo = pieces.withIndex().filter { (_, p) -> p is Piece.Text && needsTranslation(p.core, source) }
+         if (todo.isEmpty()) return@withLock prompt
+         val out = foxlet.translator.translate(todo.map { (it.value as Piece.Text).core }, model)
+         val done = pieces.toMutableList()
+-        todo.forEachIndexed { k, (i, p) -> done[i] = (p as Piece.Text).copy(core = out[k].trim().trimEnd('.')) }
++        todo.forEachIndexed { k, (i, p) ->
++            var english = out[k].trim().trimEnd('.')
++            // ⚠ vi→en capitalises a fragment as if it were a sentence ("Long hair");
++            // a tag list reads lower-case, so the first letter goes back down.
++            if (source == Source.VI && english.length > 1 && english[0].isUpperCase() && english[1].isLowerCase()) {
++                english = english.replaceFirstChar { it.lowercaseChar() }
++            }
++            done[i] = (p as Piece.Text).copy(core = english)
++        }
+         // ⚠ Chinese separators become ", " — CLIP does not read `，` or `、` as a
+         // comma, and they survived translation untouched (measured 2026-09-26).
+         done.replaceAll { if (it is Piece.Sep && it.text.any { c -> c == '，' || c == '、' }) Piece.Sep(", ") else it }
+diff --git a/app/src/main/java/com/abrah/nightmare/ui/SettingsScreen.kt b/app/src/main/java/com/abrah/nightmare/ui/SettingsScreen.kt
+index 0cb8bfd..1cb9b7b 100644
+--- a/app/src/main/java/com/abrah/nightmare/ui/SettingsScreen.kt
++++ b/app/src/main/java/com/abrah/nightmare/ui/SettingsScreen.kt
+@@ -1233,7 +1233,7 @@ private fun AppLanguageCard() {
+ }
+ 
+ /** ⚠ Each language named in itself, never translated; null = the phone's ([R.string.language_system]). */
+-private val APP_LANGUAGES = listOf("" to null, "en" to "English", "ru" to "Русский", "zh" to "中文", "ja" to "日本語")
++private val APP_LANGUAGES = listOf("" to null, "en" to "English", "ru" to "Русский", "zh" to "中文", "ja" to "日本語", "vi" to "Tiếng Việt")
+ 
+ @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+ @Composable
+diff --git a/app/src/main/res/values-ja/strings.xml b/app/src/main/res/values-ja/strings.xml
+index d7ff459..3ef0cf7 100644
+--- a/app/src/main/res/values-ja/strings.xml
++++ b/app/src/main/res/values-ja/strings.xml
+@@ -202,6 +202,7 @@
+ <string name="upscale_scale_too_big">そのサイズは %1$d px を超えてしまいます。小さいものを選んでください</string>
+ <string name="translate_ru">ロシア語 → 英語</string>
+ <string name="translate_zh">中国語 → 英語</string>
++<string name="translate_vi">ベトナム語 → 英語</string>
+ <string name="translate_failed">翻訳に失敗しました: %1$s</string>
+ <string name="translate_action">英語に翻訳</string>
+ <string name="translate_undo">翻訳を元に戻す</string>
+@@ -215,7 +216,7 @@
+ <string name="translate_about">Mozilla の Firefox Translations モデルを、このスマホ上でオフラインで実行します。</string>
+ <string name="translate_needs_title">翻訳にはモデルが必要です</string>
+ <string name="translate_needs_body">%1$s はこのスマホ上でオフラインで動作します。ダウンロードしますか（%2$s）？ダウンロードが完了するとすぐにプロンプトが翻訳されます。</string>
+-<string name="translation_note">プロンプトボックスの 文A ボタンを押すと、ロシア語や中国語が英語に変換されます。SD 1.5 と SDXL は英語しか読み取れません。何もスマホの外に送信されません。</string>
++<string name="translation_note">プロンプトボックスの 文A ボタンを押すと、ロシア語、中国語、ベトナム語が英語に変換されます。SD 1.5 と SDXL は英語しか読み取れません。何もスマホの外に送信されません。</string>
+ <string name="models_folder">モデルのフォルダ</string>
+ <string name="models_folder_note">ダウンロードしたモデルとインポートしたモデルの保存場所です。Download/Nightmare はファイルマネージャーから見え、アプリをアンインストールしても残りますが、すべてのファイルへのアクセス権限が必要です（そのフォルダを選んだ場合にのみ求められます）。</string>
+ <string name="models_folder_app">アプリストレージ（プライベート）</string>
+diff --git a/app/src/main/res/values-ru/strings.xml b/app/src/main/res/values-ru/strings.xml
+index e6cebc3..10368c3 100644
+--- a/app/src/main/res/values-ru/strings.xml
++++ b/app/src/main/res/values-ru/strings.xml
+@@ -190,6 +190,7 @@
+     <string name="upscale_scale_too_big">Такой размер превысит %1$d пикс. Выберите меньше</string>
+     <string name="translate_ru">Русский → английский</string>
+     <string name="translate_zh">Китайский → английский</string>
++    <string name="translate_vi">Вьетнамский → английский</string>
+     <string name="translate_failed">Не удалось перевести: %1$s</string>
+     <string name="translate_action">Перевести на английский</string>
+     <string name="translate_undo">Отменить перевод</string>
+@@ -203,7 +204,7 @@
+     <string name="translate_about">Модель Firefox Translations от Mozilla, работает на телефоне без интернета.</string>
+     <string name="translate_needs_title">Для перевода нужна модель</string>
+     <string name="translate_needs_body">%1$s работает на телефоне без интернета. Скачать (%2$s)? Промпт переведётся, как только загрузка закончится.</string>
+-    <string name="translation_note">Кнопка 文A у поля промпта переводит русский или китайский текст на английский: SD 1.5 и SDXL понимают только английский. Ничего не покидает телефон.</string>
++    <string name="translation_note">Кнопка 文A у поля промпта переводит русский, китайский или вьетнамский текст на английский: SD 1.5 и SDXL понимают только английский. Ничего не покидает телефон.</string>
+     <string name="models_folder">Папка моделей</string>
+     <string name="models_folder_note">Где хранятся скачанные и импортированные модели. Папку Download/Nightmare видят файловые менеджеры, и она сохраняется после удаления приложения; для неё нужен доступ ко всем файлам: он запрашивается, только если выбрать её.</string>
+     <string name="models_folder_app">Память приложения (скрыта)</string>
+diff --git a/app/src/main/res/values-vi/strings.xml b/app/src/main/res/values-vi/strings.xml
+new file mode 100644
+index 0000000..a513baa
+--- /dev/null
++++ b/app/src/main/res/values-vi/strings.xml
+@@ -0,0 +1,1586 @@
++<resources>
++    <!-- Tiếng Việt (vi), 2026-12-03. Theo đúng thứ tự màn hình của values/strings.xml. -->
++    <!--
++      ⚠⚠ THE app's strings. Until 2026-09-10 every one of these was a literal in
++      a .kt file and `stringResource` appeared zero times, so no other language
++      was possible at all.
++
++      ⚠ Ordered by SCREEN, not alphabetically: a translator works through a
++      surface at a time, and "what sits next to this" is most of the context
++      they have. ⚠ Anything with a number in it takes a positional %1$s so the
++      word order can move. Several of these read backwards in Russian if the
++      value is pinned to the end.
++    -->
++    <string name="app_name">Nightmare</string>
++
++    <!-- Canvas: the top bar and the run bar. -->
++    <string name="nav_models">Model</string>
++    <string name="nav_flows">Luồng</string>
++    <string name="nav_results">Kết quả</string>
++    <string name="cd_settings">Cài đặt</string>
++    <string name="cd_device_info">NPU của máy này: kiến trúc HTP và VTCM</string>
++    <string name="canvas_unsaved_flow">luồng chưa lưu</string>
++    <string name="canvas_backend_idle">%1$s (đang nghỉ)</string>
++    <string name="canvas_holding">đang giữ %1$s</string>
++    <string name="canvas_ram_free">trống %1$s/%2$s GB</string>
++    <string name="run">Chạy</string>
++    <string name="running">Đang chạy…</string>
++    <string name="batch">Hàng loạt</string>
++    <string name="add_node">+ Nút</string>
++
++    <!-- The run log. -->
++    <string name="log_done">xong</string>
++    <string name="log_seed_locked">seed: %1$s</string>
++    <string name="log_seed_random">seed: ngẫu nhiên</string>
++    <string name="log_seeds_summary">seed: %1$d khóa · %2$d ngẫu nhiên</string>
++    <string name="log_seeds_title">Seed</string>
++    <string name="cd_copy_log">Sao chép nhật ký chạy</string>
++    <string name="run_report_title">Báo cáo lần chạy này (không bị lỗi)</string>
++    <string name="cd_share_run_report">Chia sẻ báo cáo lần chạy này</string>
++    <string name="cd_hide_log">Ẩn nhật ký chạy</string>
++    <string name="cd_lock_seed">Khóa seed vừa dùng, để mỗi lần Chạy ra cùng một ảnh</string>
++    <string name="cd_unlock_seed">Bỏ khóa seed, để mỗi lần Chạy ra ảnh mới</string>
++
++    <!-- Batch. -->
++    <string name="batch_what_varies">thay đổi cái gì</string>
++    <string name="batch_values">giá trị</string>
++    <string name="batch_values_hint">"1, 2, 3   hoặc   1..8   hoặc   1..10 by 3"</string>
++    <string name="batch_type_values">nhập vài giá trị</string>
++    <string name="batch_unreadable">đây không phải danh sách hay khoảng giá trị đọc được (tối đa %1$d giá trị)</string>
++    <string name="batch_runs">%1$d lần chạy</string>
++    <string name="batch_one_run">1 lần chạy</string>
++    <string name="batch_kept">mọi lần chạy đều được giữ trong Kết quả, kèm luồng đã tạo ra nó</string>
++    <string name="batch_nothing_to_sweep">chưa có gì trên canvas này để quét. Thêm một nút lấy mẫu, hoặc một nút có con số thay đổi được</string>
++    <string name="batch_run_n">Chạy %1$d</string>
++    <string name="batch_progress">lượt %1$d / %2$d</string>
++    <string name="batch_stop">Dừng sau lượt này</string>
++
++    <!-- Settings. -->
++    <string name="settings">Cài đặt</string>
++    <string name="settings_theme">Giao diện</string>
++    <string name="theme_system">Theo hệ thống</string>
++    <string name="theme_dark">Tối</string>
++    <string name="theme_light">Sáng</string>
++    <string name="battery_title">Tiếp tục tạo ảnh khi chạy nền</string>
++    <string name="battery_body">Trình quản lý pin của máy có thể dừng app khi app không ở trên màn hình, làm hỏng lần tạo ảnh đang chạy hoặc gỡ model đang nạp. Cho phép chạy không giới hạn để tránh việc này.</string>
++    <string name="battery_allow">Cho phép chạy nền</string>
++
++    <!-- Flows. -->
++    <string name="flows_import">Nhập một luồng</string>
++    <string name="flows_import_note">Một luồng .json ai đó chia sẻ. Luồng sẽ mở trên canvas.</string>
++    <string name="flows_import_flow">Nhập</string>
++    <string name="flows_recommended">Đề xuất</string>
++    <string name="flows_saved">Đã lưu</string>
++    <string name="save">Lưu</string>
++    <string name="cancel">Hủy</string>
++    <string name="save_workflow">Lưu luồng này</string>
++    <string name="save_workflow_named">Lưu \"%1$s\"</string>
++    <string name="name">Tên</string>
++    <string name="save_replaces">sẽ thay thế bản đã lưu</string>
++
++    <!-- Results. -->
++    <string name="open_flow">Mở luồng</string>
++    <string name="close">Đóng</string>
++    <string name="cd_delete_result">Xóa ảnh này</string>
++    <string name="cd_open_fullscreen">Chạm để xem toàn màn hình</string>
++
++    <!-- Models and upscalers. -->
++    <string name="download">Tải về</string>
++    <string name="download_queued">Đang chờ</string>
++    <string name="download_mb">Tải về %1$d MB</string>
++    <string name="delete">Xóa</string>
++    <string name="use">Dùng</string>
++    <string name="in_use">Đang dùng</string>
++    <string name="rename_node">Tên nút</string>
++    <string name="run_starting">đang khởi động…</string>
++    <string name="run_preparing">đang chuẩn bị</string>
++    <string name="cancel_run">Hủy</string>
++    <string name="stop_run_title">Dừng lần chạy này?</string>
++    <string name="stop_run_body">Đã chạy được %1$s. Các nút đã xong vẫn giữ kết quả, nên bấm Chạy lại sẽ tiếp tục từ đó.</string>
++    <string name="stop_run_confirm">Dừng</string>
++    <string name="stop_run_keep">Tiếp tục chạy</string>
++    <string name="importing_model">Đang nhập %1$s…</string>
++    <string name="importing_working">đang đọc tệp nén</string>
++    <!-- The output shape controls on the model in use. -->
++    <string name="resolution">Độ phân giải</string>
++    <string name="shape">Tỉ lệ khung</string>
++    <string name="resolution_reloads">Kích thước khác là một đồ thị khác. Backend sẽ nạp lại ở lần Chạy tới.</string>
++    <string name="shape_is_free">Model này tạo một kích thước rồi cắt theo khung. Không cần nạp lại.</string>
++    <string name="unsupported">Không hỗ trợ</string>
++    <string name="installed_mb">đã cài · %1$d MB</string>
++    <string name="in_use_mb">đang dùng · %1$d MB</string>
++    <string name="incomplete_missing">chưa đủ · thiếu %1$s</string>
++    <string name="repair">Sửa</string>
++    <string name="incomplete_repair_mb">chưa đủ · thiếu %1$s · tải %2$d MB</string>
++    <string name="repair_body">%1$s đang thiếu %2$s. Sửa lại (tải %3$s)?</string>
++    <string name="not_installed_mb">chưa cài · tải %1$d MB</string>
++    <string name="cannot_run_it">máy này không chạy được</string>
++    <string name="needs_ram_gb">cần điện thoại có %1$d GB RAM</string>
++    <string name="upscalers">Bộ phóng to ảnh</string>
++    <string name="upscalers_note">Mỗi cái 8-24 MB. Bật Tự phóng to trên nút đầu ra, hoặc phóng to một ảnh từ Kết quả.</string>
++    <string name="import_upscaler_title">Nhập bộ phóng to ảnh</string>
++    <string name="import_upscaler_body">Một tệp trọng số phóng to đã chuyển đổi (.bin). Không kiểm tra kiến trúc: nạp được hoặc không.</string>
++    <string name="video">Video</string>
++    <string name="video_models">Neodragon</string>
++    <string name="video_models_note">Một lần tải %1$s GB, chia 21 phần. Tải tiếp được, nên rớt mạng chỉ mất tệp đang tải dở.</string>
++    <string name="video_about">Tạo video từ chữ và từ ảnh trên NPU. Không cần backend, không cần checkpoint.</string>
++    <string name="wan_about">Tạo video từ chữ và từ ảnh bằng Wan 2.2: clip 5 giây ở 832x480 hoặc 1280x704. Chậm hơn Neodragon nhưng đẹp hơn nhiều. 6,25 GB: DiT Wan 2.2 Turbo, bộ mã hóa chữ umT5 và một bộ giải mã nhỏ.</string>
++    <string name="wan14_i2v_about">Tạo video từ ảnh bằng Wan 2.2 14B: ảnh của bạn chuyển động, với chuyển động và chi tiết của bản 14B. Mở Ảnh thành video và chọn model Wan 2.2 14B, hoặc dùng luồng Chữ thành video (14B). Trên 8 Elite mất khoảng 9 phút cho 2 giây ở 480x832 và 12 phút cho 1 giây ở 720x1280; ở cỡ lớn hơn khuôn mặt nét hơn nhiều. Cần 8 Elite trở lên, máy 12 GB trở lên. Khoảng 21 GB (hai model 8,6 GB có sẵn tăng tốc 4 bước); nếu đã cài Wan 2.2 Turbo thì dùng chung bộ mã hóa chữ. Hãy dùng Wi-Fi.</string>
++    <string name="wan13_nsfw_about">Tạo video từ chữ cho nội dung người lớn với NSFW Wan 1.3B, một bản tinh chỉnh Wan 2.1 do cộng đồng làm (NSFW-API). Chỉ từ chữ, không nhận ảnh. Chậm hơn Wan 2.2 Turbo với cùng độ dài: khoảng 2 phút cho 2 giây ở 832x480 trên 8 Elite. Cần 8 Elite trở lên. Tải 2,8 GB, chuyển thành 1,5 GB trên máy, cộng 91 MB tăng tốc; nếu đã cài Wan 2.2 Turbo thì dùng chung bộ mã hóa chữ 3,7 GB. Hãy dùng Wi-Fi.</string>
++    <string name="mb_of_total">%1$d / %2$d MB</string>
++    <string name="video_delete_title">Xóa các model video?</string>
++    <string name="video_delete_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB. Mọi luồng video sẽ không chạy cho tới khi bạn cài lại.</string>
++
++    <!-- Mask editor. -->
++    <string name="cd_paint">Tô</string>
++    <string name="cd_erase">Xóa tô</string>
++    <string name="cd_undo_stroke">Hoàn tác nét vừa tô</string>
++    <string name="cd_redo_stroke">Làm lại</string>
++    <string name="cd_invert_mask">Đảo ngược mặt nạ</string>
++    <string name="cd_clear_mask">Xóa mặt nạ</string>
++    <string name="mask_brush_px">"Cọ  %1$d px"</string>
++    <string name="mask_paint_hint">tô lên phần bạn muốn VẼ LẠI · chụm hai ngón để phóng to</string>
++    <string name="mask_covered">đã phủ %1$d%% · vùng đỏ là phần sẽ được vẽ lại</string>
++    <plurals name="kept_in_results">
++        <item quantity="other">Đã lưu %1$d ảnh vào Kết quả</item>
++    </plurals>
++    <string name="cd_tap_object">Chọn một vật thể</string>
++    <string name="mask_tap_working">Đang tìm vật thể…</string>
++    <string name="mask_tap_hint">Chạm vào một vật thể để chọn. Chạm lần nữa để lấy thêm, chạm lần nữa để bỏ chọn.</string>
++    <string name="tools">Công cụ</string>
++    <string name="tools_note">Công cụ nhỏ chạy trên CPU của máy. Nối một cái vào luồng để dùng.</string>
++    <string name="segmenter_about">Chạm vào vật thể trong mặt nạ Inpaint để chọn nó. Bật “Bật chạm để chọn” trong trình sửa mặt nạ.</string>
++    <string name="loras_title">LoRA</string>
++    <string name="lora_experimental">Dùng LoRA trên model này có thể làm việc tạo ảnh chậm đi rõ rệt.</string>
++    <string name="loras_body">Một phong cách hoặc nhân vật dưới dạng tệp bổ trợ nhỏ, áp lên trên checkpoint. Xếp chúng vào thư mục bằng nút ⋮. Chọn một cái ở núm LoRA của nút lấy mẫu.</string>
++    <string name="embeddings_title">Embedding</string>
++    <string name="embeddings_body">Một khái niệm đã huấn luyện dưới dạng tệp, không phải checkpoint: tệp .safetensors từ Civitai hoặc tương tự. Ghi tên nó trong prompt để dùng.</string>
++    <!-- Download source (mirror). Added 2026-09-20: huggingface.co is
++         unreachable from mainland China, as upstream local-dream long knew. -->
++    <string name="download_source">Nguồn tải</string>
++    <string name="download_source_note">Nơi tải các tệp model. Đổi nếu Hugging Face chậm hoặc bị chặn ở chỗ bạn. Áp dụng cho mọi checkpoint, bộ phóng to ảnh, bộ tách vật thể và các model video.</string>
++    <string name="source_huggingface">Hugging Face</string>
++    <string name="source_mirror">hf-mirror.com</string>
++    <string name="source_custom">Tùy chỉnh</string>
++    <string name="source_custom_hint">Địa chỉ gốc</string>
++    <!-- Clean temp files, ported from upstream. -->
++    <string name="clean_temp_title">Dọn tệp tạm</string>
++    <string name="clean_temp_body">Các tệp tải dở và tệp nháp. Model, ảnh, luồng và embedding của bạn không bao giờ bị động tới.</string>
++    <string name="clean_temp_action">Tìm tệp tạm</string>
++    <string name="clean_temp_none">Không có gì để dọn.</string>
++    <string name="clean_temp_confirm">Xóa %1$d MB tệp tạm?</string>
++    <string name="clean_temp_confirm_body">Tệp đang tải dở sẽ phải tải lại từ đầu thay vì tải tiếp. Model, ảnh, luồng đã lưu và embedding không bị động tới.</string>
++    <!-- A recommended flow this chip cannot run: chip, its HTP arch, the one needed. -->
++    <string name="flow_unsupported">%1$s là HTP v%2$d. Luồng này cần v%3$d (Snapdragon %4$s).</string>
++    <string name="segmenter_loading">Đang nạp bộ tách vật thể. Lần chạm đầu tiên trên ảnh sẽ hơi lâu…</string>
++    <string name="parser_loading">Đang đọc ảnh. Lần chọn đầu tiên sẽ hơi lâu…</string>
++    <string name="cd_pick_by_name">Tự tách vùng</string>
++    <string name="cd_auto_subject">Tạo mặt nạ chủ thể (RMBG 3.0)</string>
++    <string name="mask_pick_working">Đang đọc ảnh…</string>
++    <string name="mask_auto_working">Đang tìm chủ thể bằng RMBG 3.0. Khoảng 2 phút</string>
++    <string name="mask_auto_download">Tải %1$s trong Model để tạo mặt nạ chủ thể</string>
++    <string name="mask_pick_hint">Chọn phần cần vẽ lại. Chạm lại một thẻ để bỏ chọn. Luồng này nhớ lựa chọn của bạn và áp dụng cho mọi ảnh mới.</string>
++    <string name="mask_pick_show">Bật mặt nạ tự động</string>
++    <string name="mask_layer_image">Lớp 1 · ảnh</string>
++    <string name="mask_layer_objects">Lớp %1$d</string>
++    <string name="objects_max_layers">Không được quá %1$d lớp</string>
++    <string name="objects_select_first">Chạm vào một vật thể để chọn trước</string>
++    <string name="objects_already_placed">Lớp này đã đúng như lúc đặt</string>
++    <string name="objects_layer_hint">chạm vật thể để chọn · kéo để di chuyển · hai ngón để đổi cỡ và xoay</string>
++    <string name="objects_place_hint">kéo để di chuyển · chụm để đổi cỡ</string>
++    <string name="objects_more">thêm %1$d</string>
++    <string name="objects_cutting">đang cắt các vật thể…</string>
++    <string name="objects_unreadable">không đọc được ảnh đó. Chọn ảnh khác</string>
++    <string name="objects_nothing_chosen">chưa chọn gì. Tạo mặt nạ một vật thể rồi bấm Xong</string>
++    <string name="objects_enable">Bật Thêm vật thể</string>
++    <string name="objects_enable_hint">lấy vật thể từ ảnh khác, đặt vào, và chỉ vẽ lại phần viền của chúng</string>
++    <string name="objects_denoise_hint">vật thể hòa trộn đẹp nhất khi denoise dưới 1.0. Thử khoảng 0.7</string>
++    <string name="objects_delete_layer_title">Xóa lớp %1$d?</string>
++    <string name="objects_delete_layer_body">Các vật thể của lớp sẽ bị gỡ khỏi ảnh, và Đặt lại không thể khôi phục chúng nữa. Hoàn tác vẫn được.</string>
++    <string name="cd_add_objects">Thêm vật thể từ ảnh khác</string>
++    <string name="cd_rotate_object">Xoay vật thể đã chọn 90°</string>
++    <string name="cd_flip_object">Lật vật thể đã chọn</string>
++    <string name="cd_remove_object">Gỡ vật thể đã chọn</string>
++    <string name="cd_reset_layer">Đặt lại lớp này như lúc đặt</string>
++    <string name="cd_delete_layer">Xóa lớp này</string>
++    <string name="cd_keep_placement">Giữ vị trí này</string>
++    <string name="cd_drop_object">Bỏ vật thể này</string>
++    <string name="upscale_title">Phóng to</string>
++    <string name="upscale_body">Ảnh phóng to được lưu thành mục mới; ảnh này vẫn giữ nguyên.</string>
++    <string name="upscale_scale_too_big">Kích thước đó sẽ vượt %1$d px. Chọn cỡ nhỏ hơn</string>
++    <string name="translate_ru">Tiếng Nga → tiếng Anh</string>
++    <string name="translate_zh">Tiếng Trung → tiếng Anh</string>
++    <string name="translate_vi">Tiếng Việt → tiếng Anh</string>
++    <string name="translate_failed">Dịch thất bại: %1$s</string>
++    <string name="translate_action">Dịch sang tiếng Anh</string>
++    <string name="translate_undo">Hoàn tác bản dịch</string>
++    <string name="enhance_action">Làm prompt chi tiết hơn</string>
++    <string name="enhance_undo">Hoàn tác phần làm chi tiết</string>
++    <string name="enhance_working">Đang viết prompt đầy đủ hơn ngay trên máy…</string>
++    <string name="enhance_use">Dùng bản này</string>
++    <string name="enhance_again">Thử lại</string>
++    <string name="enhance_failed">Không làm chi tiết được prompt: %1$s</string>
++    <string name="enhance_unusable">câu trả lời không phải prompt dùng được</string>
++    <string name="translate_about">Model Firefox Translations của Mozilla, chạy offline trên máy này.</string>
++    <string name="translate_needs_title">Cần model để dịch</string>
++    <string name="translate_needs_body">%1$s chạy offline trên máy này. Tải về (%2$s)? Prompt sẽ được dịch ngay khi tải xong.</string>
++    <string name="translation_note">Nút 文A trên ô prompt dịch tiếng Việt, tiếng Nga hoặc tiếng Trung sang tiếng Anh. SD 1.5 và SDXL chỉ hiểu tiếng Anh. Không có gì rời khỏi máy.</string>
++    <string name="models_folder">Thư mục model</string>
++    <string name="models_folder_note">Nơi giữ model đã tải và đã nhập. Download/Nightmare thì trình quản lý tệp thấy được và vẫn còn khi gỡ app; cần quyền Truy cập mọi tệp, chỉ hỏi khi bạn chọn nó.</string>
++    <string name="models_folder_app">Bộ nhớ app (riêng tư)</string>
++    <string name="models_folder_download">Download/Nightmare (hiển thị)</string>
++    <string name="models_folder_no_access">Quyền Truy cập mọi tệp đang tắt, nên model trong Download/Nightmare có thể không nạp được.</string>
++    <string name="models_folder_allow">Cho phép truy cập</string>
++    <string name="models_moving">Đang chuyển model</string>
++    <string name="models_stranded">%1$d mục, %2$s, vẫn còn ở %3$s.</string>
++    <string name="models_move_here">Chuyển về đây</string>
++    <string name="models_move_title">Chuyển model?</string>
++    <string name="models_move_body">%1$d mục, %2$s, sẽ chuyển sang %3$s. Tốc độ nạp vẫn như cũ. Máy cần đủ chỗ trống cho model lớn nhất trong lúc chuyển.</string>
++    <string name="models_move_action">Chuyển</string>
++    <string name="memory_title">Bộ nhớ</string>
++    <string name="memory_note">Đặt theo RAM của máy này. Tắt công tắc để chạy nhanh và xem trước trực tiếp nếu model vẫn chạy được; bật lên nếu app bị tắt.</string>
++    <string name="sdxl_lowram">Chế độ ít RAM cho SDXL</string>
++    <string name="sdxl_lowram_hint">Chỉ cho SDXL: nạp từng model khi cần và giải phóng sau khi dùng. Bắt buộc trên máy dưới 16GB RAM. Tắt xem trước trong lúc tạo.</string>
++    <string name="anima_lowram">Chế độ ít RAM cho Anima</string>
++    <string name="anima_lowram_hint">Chỉ cho Anima: nạp từng model khi cần và giải phóng sau khi dùng. Bắt buộc trên máy dưới 16GB RAM. Tắt xem trước trong lúc tạo.</string>
++    <string name="anima_seq_dit">Nạp DiT Anima lần lượt</string>
++    <string name="anima_seq_dit_hint">Chỉ khi bật Chế độ ít RAM cho Anima: không bao giờ giữ cả hai nửa DiT trong bộ nhớ cùng lúc. Bật nếu máy 12GB RAM mà chế độ ít RAM cho Anima vẫn không chạy được. Mỗi bước chậm hơn.</string>
++    <string name="wan_stream">Video: đọc model từ bộ nhớ</string>
++    <string name="wan_stream_hint">Wan đọc dần model từ bộ nhớ máy thay vì giữ cả trong RAM. Chậm hơn khoảng 30%. Bật nếu video ra toàn ô màu hoặc nhiễu</string>
++    <string name="cn_label">ControlNet</string>
++    <string name="cn_hint">canny tìm đường viền của ảnh, openpose tìm tư thế, depth tìm độ sâu trong ảnh, hoặc mỗi loại nhận sẵn khung xương hay bản đồ độ sâu làm sẵn</string>
++    <string name="cn_not_installed">ControlNet %1$s chưa được cài trên máy này.</string>
++    <string name="cn_from_wire">Đang dùng ảnh nối vào control.</string>
++    <string name="cn_pick">Chọn ảnh</string>
++    <string name="cn_replace">Thay</string>
++    <string name="cn_clear">Gỡ</string>
++    <string name="cn_sees">Những gì ControlNet nhìn thấy</string>
++    <string name="cn_saved">Đã lưu ảnh điều khiển vào thư viện</string>
++    <string name="cn_save_failed">Không lưu được ảnh điều khiển:</string>
++    <string name="cn_no_picture_photo">Chưa có ảnh: chọn một ảnh, hoặc nối một ảnh vào control. Đường viền của nó sẽ được tìm ở đây.</string>
++    <string name="cn_no_picture_hint">Chưa có ảnh: chọn một ảnh gợi ý làm sẵn, hoặc nối một ảnh vào control.</string>
++    <string name="detailer_about">Tìm khuôn mặt và bàn tay trong ảnh đã xong để Sửa mặt và Sửa tay trên nút ảnh (ADetailer, model YOLOv8 của Bingsu).</string>
++    <string name="pose_about">Tìm người: khung xương openpose của ảnh cho ControlNet của SD 1.5 Swap, và người mà Chuyển động theo mẫu bám theo. Khung xương làm sẵn thì không cần gì.</string>
++    <string name="cn_from_photo">Đang dùng ảnh của chính nút, cắt theo khung cắt. Chọn ảnh khác để dùng ảnh khác.</string>
++    <string name="cn_pose_missing">Ảnh này là ảnh chụp: muốn tìm tư thế cần bộ dò tư thế.</string>
++    <string name="cn_no_picture_pose">Chưa có ảnh: chọn ảnh một người, hoặc khung xương làm sẵn, hoặc nối một ảnh vào control.</string>
++    <string name="depth_about">Biến ảnh chụp thành bản đồ độ sâu cho ControlNet depth của SD 1.5 Swap. Bản đồ độ sâu làm sẵn thì không cần gì.</string>
++    <string name="cn_depth_missing">Ảnh này là ảnh chụp: muốn làm bản đồ độ sâu cần bộ ước lượng độ sâu.</string>
++    <string name="cn_no_picture_depth">Chưa có ảnh: chọn ảnh chụp hoặc bản đồ độ sâu làm sẵn, hoặc nối một ảnh vào control.</string>
++    <string name="cn_not_for_chip">Chưa có ControlNet %1$s nào được dựng cho chip của máy này.</string>
++    <string name="cn_about">ControlNet cho các model SD 1.5 Swap, dùng chung cho tất cả.</string>
++    <string name="ip_label">IP-Adapter</string>
++    <string name="ip_hint">ảnh tham chiếu điều hướng việc tạo: plus theo chủ thể và phong cách của nó, face theo một khuôn mặt</string>
++    <string name="ip_about">IP-Adapter cho các model SD 1.5 Swap: ảnh tham chiếu điều hướng việc tạo ảnh. Bộ mã hóa ảnh dùng chung cho cả hai adapter.</string>
++    <string name="cn_about_sdxl">ControlNet cho các model SDXL Swap. Chỉ bản chuyển đổi có tích ControlNet mới dùng được: Illustrious XL Swap tải từ bản 1.6.122 trở đi, hoặc bản bạn tự làm bằng npuforge 1.0.12 trở lên.</string>
++    <string name="ip_about_sdxl">IP-Adapter cho các model SDXL Swap: ảnh tham chiếu điều hướng việc tạo ảnh. Chỉ bản chuyển đổi có tích IP-Adapter mới dùng được: Illustrious XL Swap tải từ bản 1.6.122 trở đi, hoặc bản bạn tự làm bằng npuforge 1.0.12 trở lên.</string>
++    <string name="run_lora_tags_unused">Thẻ LoRA trong prompt đã bị bỏ qua. Model này không nhận LoRA</string>
++    <string name="run_lora_tags_negative">Thẻ LoRA trong prompt phủ định đã bị bỏ qua. Đưa chúng vào prompt để dùng</string>
++    <string name="run_lora_partial">LoRA "%1$s" chỉ hợp một phần với model này: dùng được %2$d trên %3$d tensor</string>
++    <string name="run_lora_tag_missing">LoRA "%1$s" trong prompt chưa được cài. Đã bỏ qua</string>
++    <string name="run_lora_motion_skipped">Chuyển động theo mẫu không nhận LoRA: đã bỏ qua "%1$s" trong prompt</string>
++    <string name="run_wan_ram_warning">%1$s cho %2$s giây cần khoảng %3$s GB trên NPU, nhiều hơn mức %4$s GB RAM của máy này chứa thoải mái. App có thể dừng hoặc khởi động lại. 480p hoặc ít giây hơn thì an toàn hơn</string>
++    <string name="run_wan_npu_warning">%1$s cho %2$s giây cần khoảng %3$s GB bộ nhớ NPU cùng lúc, nhiều hơn NPU của máy này nhận được, nên có thể sẽ lỗi. Vẫn thử</string>
++    <string name="run_wan_streams_anyway">Clip này luôn đọc dần model từ bộ nhớ dù công tắc Video: đọc model từ bộ nhớ đặt thế nào: NPU của máy này không giữ được trọn nó.</string>
++    <string name="run_sdxl_lowram_anyway">Trên máy này SDXL luôn chạy chế độ ít RAM dù công tắc đặt thế nào: không có nó SDXL lấp đầy máy dưới 16 GB và Android sẽ đóng app.</string>
++    <string name="run_moss_few_steps">Model MOSS này làm cho %1$d bước: ít hơn thì vùng tối và vùng phẳng bị vỡ khối. Model 4 bước mới là loại dành cho 4 bước.</string>
++    <string name="run_flux1_few_steps">FLUX.1 dev làm cho 20 bước trở lên: ít hơn thì lông, da và chi tiết nhỏ ra chưa hoàn thiện.</string>
++    <string name="run_dit_all_cpu">Máy này chạy %1$s trên CPU: NPU không chạy được model này và đường GPU không nhận nó. Mỗi bước có thể mất vài phút, ảnh lớn có thể hơn một giờ (một người thử 18 bước ở 1024x1024 mất 96 phút). Canvas nhỏ hơn hoặc ít bước hơn sẽ xong sớm hơn.</string>
++    <string name="run_dit_cpu_quant">Trọng số của model này là %1$s, loại NPU không chạy được: chúng chạy trên CPU, chậm gấp mười lần trở lên. Bản Q4_0 hoặc Q8_0 của cùng model sẽ chạy trên NPU.</string>
++    <string name="run_v69_npu_off">NPU không phản hồi trên chip này, nên tùy chọn Thử NPU cho model DiT (thử nghiệm) đã được tắt trong Cài đặt. Lần Chạy tới sẽ dùng GPU hoặc CPU.</string>
++    <string name="run_ref_fit_warning">%1$s có ảnh tham chiếu: %2$s có lẽ quá lớn với máy này và có thể lỗi. %3$s thì vừa. Vẫn thử</string>
++    <string name="feature_missing_convert">Bản chuyển đổi này không có %1$s. Chuyển đổi lại trong npuforge với %1$s được tích.</string>
++    <string name="feature_missing_builtin">Bản tải về của model này không có %1$s. Xóa đi và tải lại để có phiên bản có nó.</string>
++    <string name="ip_not_installed">%1$s chưa được cài trên máy này.</string>
++    <string name="ip_from_wire">Đang dùng ảnh nối vào reference.</string>
++    <string name="ip_old_model">Model này được chuyển đổi trước khi có IP-Adapter. Chuyển đổi lại bằng npuforge (SD1.5 Swap) để dùng ảnh tham chiếu.</string>
++    <string name="ip_old_builtin">Bản %1$s này có từ trước khi có IP-Adapter. Xóa nó trong Model và tải lại để dùng ảnh tham chiếu.</string>
++    <string name="ip_sees">Những gì IP-Adapter đọc (một hình vuông ở giữa)</string>
++    <string name="ip_no_picture">Chọn một ảnh, hoặc nối một ảnh vào reference, và việc tạo ảnh sẽ bám theo nó.</string>
++    <string name="err_details">Chi tiết lỗi</string>
++    <string name="err_details_note">Xem lại trước khi chia sẻ. Prompt của bạn không được đưa vào.</string>
++    <string name="err_share">Chia sẻ</string>
++    <string name="err_copy">Sao chép</string>
++    <string name="ram_tight">" · có lẽ quá lớn với RAM của máy này"</string>
++    <string name="pick_files">Tệp</string>
++    <string name="crop">Cắt</string>
++    <string name="crop_done">Xong</string>
++    <string name="crop_over_photo">kéo để di chuyển · chụm để phóng to · ảnh của bạn hiện bên dưới</string>
++    <string name="crop_gestures">kéo để di chuyển · chụm để phóng to</string>
++    <!-- Models browser (2026-10-05) -->
++    <string name="mb_kind_all">Tất cả</string>
++    <string name="mb_kind_generate">Tạo ảnh</string>
++    <string name="mb_kind_edit">Chỉnh sửa</string>
++    <string name="mb_kind_inpaint">Inpaint</string>
++    <string name="mb_kind_faces">Khuôn mặt</string>
++    <string name="faces_note">Các model làm khuôn mặt trong ảnh và video của bạn chuyển động, trên NPU. Bấm Dùng để mở một luồng có nó.</string>
++    <string name="mb_search_hint">Tìm model, ví dụ \"anime\", \"inpaint\", \"flux\"</string>
++    <string name="mb_family">Họ: %1$s</string>
++    <string name="mb_all_families">Mọi họ</string>
++    <string name="mb_section_installed">Đã cài (%1$d)</string>
++    <string name="mb_section_available">Có sẵn (%1$d)</string>
++    <string name="mb_section_unsupported">Không dành cho máy này (%1$d)</string>
++    <string name="mb_status_installed">Đã cài</string>
++    <string name="mb_status_not_installed">Chưa cài</string>
++    <string name="mb_status_in_use">Đang dùng</string>
++    <string name="mb_status_incomplete">Chưa đủ</string>
++    <string name="mb_models_count">%1$d model</string>
++    <string name="mb_sub_base">Gốc</string>
++    <string name="mb_sub_imported">Đã nhập</string>
++    <string name="mb_sub_community">Cộng đồng</string>
++    <string name="mb_no_match">Không có model nào khớp.</string>
++    <string name="mb_group_classic">Diffusion cổ điển</string>
++    <string name="mb_group_dit">DiT hiện đại</string>
++    <string name="mb_back">Quay lại</string>
++    <string name="mb_more">Thêm</string>
++    <string name="models_rename_title">Đổi tên model này</string>
++    <string name="flows_open">Mở</string>
++    <!-- LoRA browser (docs/LORA-BROWSER.md) -->
++    <string name="lb_title">Lấy LoRA</string>
++    <string name="lb_open">Tìm trên mạng</string>
++    <string name="lb_search_hint">Tìm LoRA, hoặc dán link CivitAI hay Hugging Face</string>
++    <string name="lb_sort_downloads">Phổ biến</string>
++    <string name="lb_sort_rated">Đánh giá cao</string>
++    <string name="lb_sort_newest">Mới nhất</string>
++    <string name="lb_downloads">%1$s lượt tải</string>
++    <string name="lb_by">của %1$s</string>
++    <string name="lb_added">Đã thêm</string>
++    <string name="lb_searching">Đang tìm…</string>
++    <string name="lb_no_results">Không tìm thấy LoRA. Thử từ khác, hoặc trang còn lại.</string>
++    <string name="lb_load_more">Tải thêm</string>
++    <string name="lb_open_page">Mở trang</string>
++    <string name="lb_trigger">Từ kích hoạt: %1$s</string>
++    <string name="lb_no_file">Phiên bản này không có tệp .safetensors</string>
++    <string name="lb_too_large">Quá lớn để là một LoRA</string>
++    <string name="lb_early_access">Truy cập sớm. Chưa tải được</string>
++    <string name="lb_early_access_until">Truy cập sớm tới %1$s</string>
++    <string name="lb_err_region">Tìm kiếm CivitAI không có ở khu vực của bạn. Dán link model CivitAI, dùng Hugging Face, hoặc dùng VPN.</string>
++    <string name="lb_err_key">LoRA này cần khóa API CivitAI của bạn.</string>
++    <string name="lb_err_bad_key">CivitAI từ chối khóa API. Kiểm tra lại bên dưới hoặc trong Cài đặt → Tải về.</string>
++    <string name="lb_err_network">Không kết nối được tới trang: %1$s</string>
++    <string name="lb_key_banner">Hầu hết LoRA trên CivitAI chỉ tải được khi có khóa API miễn phí của bạn: civitai.com → Account settings → API Keys.</string>
++    <string name="lb_key_label">Khóa API CivitAI</string>
++    <string name="lb_key_saved">Đã lưu khóa</string>
++    <string name="lb_civitai_title">CivitAI</string>
++    <string name="lb_civitai_note">Dùng cho Tìm trên mạng trong danh sách LoRA của nút. Khóa được giữ trên máy này và chỉ gửi tới CivitAI.</string>
++    <string name="lb_mature">Hiện nội dung người lớn</string>
++    <string name="lb_mature_hint">Tìm trên civitai.red, nơi có LoRA và ảnh xem trước NSFW, và liệt kê các model người lớn trong Model (NSFW Wan 1.3B, các bản chuyển đổi Lustify).</string>
++    <string name="lb_files">Tệp</string>
++    <string name="describe_action">Mô tả một ảnh</string>
++    <string name="describe_length">Viết</string>
++    <string name="describe_short">Ngắn</string>
++    <string name="describe_detailed">Chi tiết</string>
++    <string name="describe_on_canvas">Trên canvas</string>
++    <string name="describe_none_on_canvas">Chưa có ảnh nào trên canvas.</string>
++    <string name="describe_from_phone">Từ điện thoại</string>
++    <string name="describe_working">Đang mô tả… Lần đầu còn phải nạp model.</string>
++    <string name="describe_offer_title">Dùng mô tả này?</string>
++    <string name="describe_add">Thêm vào sau prompt của bạn</string>
++    <string name="describe_replace">Thay prompt của bạn</string>
++    <string name="describe_failed">Không mô tả được ảnh: %1$s</string>
++    <string name="describe_unreadable">không còn đọc được ảnh</string>
++    <string name="describe_needs_title">Cần model để mô tả</string>
++    <string name="describe_needs_body">%1$s viết prompt từ ảnh, ngay trên máy, offline. Tải về (%2$s)? Ảnh sẽ được mô tả ngay khi tải xong.</string>
++    <string name="describe_about">Viết prompt từ ảnh: nút hình ảnh trên ô prompt. Florence-2 PromptGen (Microsoft, MiaoshouAI), chạy offline trên CPU.</string>
++    <string name="describe_tags">Thẻ</string>
++    <string name="describe_tags_hint">Thẻ Danbooru, cho model anime như Illustrious, Anima và Pony.</string>
++    <string name="describe_words_hint">Câu văn, cho model ảnh thật, SDXL và FLUX.2.</string>
++    
++    <string name="describe_vlm_form">Viết dạng</string>
++    <string name="describe_vlm_prose">Câu văn</string>
++    <string name="describe_vlm_hint">Đọc ảnh bằng model thị giác trên máy bạn và viết theo cách model được nối đọc: thẻ cho model anime, bố cục cho MOSS-Image, câu văn cho các model còn lại. Chậm hơn các cách khác: khoảng 15 giây cho câu văn hoặc thẻ, một phút cho bố cục.</string>
++    <string name="tagger_about">Viết thẻ Danbooru từ ảnh, cho model anime: nút hình ảnh trên ô prompt, mục Thẻ. Bộ gắn thẻ WD của SmilingWolf, chạy offline trên CPU.</string>
++    <string name="tag_heavier">Nặng hơn: trọng số +0.1</string>
++    <string name="tag_lighter">Nhẹ hơn: trọng số −0.1</string>
++    <string name="tag_delete">Xóa thẻ này</string>
++    <string name="tag_add">Thêm thẻ sau nó</string>
++    <string name="tag_undo">Hoàn tác</string>
++    <string name="tag_redo">Làm lại</string>
++
++    <!-- Remaining shared dialogs, accessibility, and device details. -->
++    <string name="all">Tất cả</string>
++    <string name="ok">OK</string>
++    <string name="cd_close">đóng</string>
++    <string name="cd_close_screen">đóng %1$s. Về canvas</string>
++    <string name="crash_title">Lần trước đã có lỗi</string>
++    <string name="crash_during">Lỗi xảy ra khi %1$s.</string>
++    <string name="crash_resume">Các phần đã xong của Chuyển động theo mẫu được giữ lại. Mở cùng luồng và bấm Chạy: nó tiếp tục từ phần cuối đã xong.</string>
++    <string name="crash_details">Chi tiết</string>
++    <string name="crash_reboot">Điện thoại đã khởi động lại trong lúc chạy. Android không ghi lại lý do, nên chi tiết bên dưới cho biết cái gì đang chạy và còn trống bao nhiêu bộ nhớ. Sao chép chúng vào báo cáo lỗi.</string>
++    <string name="device_title">Thiết bị này</string>
++    <string name="device_chip">chip</string>
++    <string name="device_unknown">không rõ</string>
++    <string name="device_htp_arch">Kiến trúc HTP</string>
++    <string name="device_arch_value">v%1$d</string>
++    <string name="device_vtcm">VTCM</string>
++    <string name="device_mb">%1$d MB</string>
++    <string name="device_source">nguồn</string>
++    <string name="device_measured">đo từ HTP</string>
++    <string name="device_assumed">suy ra từ tên chip</string>
++    <string name="device_qnn_missing">⚠ Bản build này không kèm thư viện QNN cho v%1$d, nên NPU không khởi động được. Đã có: %2$s.</string>
++    <string name="device_models_runnable">số model chạy được</string>
++    <string name="device_of_total">%1$d / %2$d</string>
++    <string name="device_sd15_build">Bản build SD 1.5</string>
++    <string name="device_supported">được hỗ trợ</string>
++    <string name="device_sdxl_requirement">cần v75+ với 8 MB. Không có bản build nào khác</string>
++    <string name="device_measure_note">Đo ở lần khởi động backend đầu tiên; trước đó đây là tra bảng, và chip không có trong danh sách được coi là đời cũ nhất được hỗ trợ.</string>
++    <string name="send_to_title">Gửi tới</string>
++    <string name="send_to_this_flow">Luồng này</string>
++    <string name="send_to_replace_picture">thay ảnh của nó</string>
++    <string name="send_to_open_with_picture">mở nó với ảnh này</string>
++    <string name="send_to_none">Không luồng nào nhận ảnh.</string>
++    <string name="palette_add_node">Thêm một nút</string>
++    <string name="canvas_cd_save_flow">lưu luồng này</string>
++    <string name="canvas_cd_duplicate_selected">nhân bản các nút đã chọn</string>
++    <string name="canvas_cd_delete_selected">xóa các nút đã chọn</string>
++    <string name="canvas_cd_clear_selection">bỏ chọn</string>
++    <string name="canvas_cd_picture_fullscreen">ảnh, toàn màn hình</string>
++    <string name="flows_cd_rename">đổi tên "%1$s"</string>
++    <string name="flows_cd_share">chia sẻ "%1$s"</string>
++    <string name="flows_cd_delete">xóa "%1$s"</string>
++    <string name="flows_rename_title">Đổi tên "%1$s"</string>
++    <string name="flows_rename">Đổi tên</string>
++    <string name="flows_delete_title">Xóa "%1$s"?</string>
++    <string name="flows_delete_body">Luồng đã lưu sẽ mất và không khôi phục được. Ảnh giữ trong Kết quả vẫn có bản sao riêng của luồng đã tạo ra chúng, và canvas không bị động tới.</string>
++    <string name="picture_cd_clear_clip">xóa clip này</string>
++    <string name="picture_cd_clear_picture">xóa ảnh này</string>
++    <string name="picture_cd_kept">đã giữ trong Kết quả</string>
++    <string name="picture_cd_keep_clip">giữ clip này trong Kết quả</string>
++    <string name="picture_cd_keep_picture">giữ ảnh này trong Kết quả</string>
++    <string name="picture_cd_save_clip">lưu clip này vào thư viện</string>
++    <string name="picture_cd_save_picture">lưu ảnh này vào thư viện</string>
++    <string name="picture_cd_share_clip">chia sẻ clip này</string>
++    <string name="picture_cd_share_picture">chia sẻ ảnh này</string>
++    <string name="picture_cd_send_to_flow">gửi ảnh này tới một luồng</string>
++    <string name="picture_cd_keep_favourite">giữ và đánh dấu yêu thích</string>
++    <string name="picture_cd_info_clip">cái gì đã tạo ra clip này</string>
++    <string name="picture_cd_info_picture">cái gì đã tạo ra ảnh này</string>
++    <string name="picture_clear_clip_title">Xóa clip này?</string>
++    <string name="picture_clear_picture_title">Xóa ảnh này?</string>
++    <string name="picture_clear">Xóa</string>
++    <string name="picture_clear_saved_body">Nút sẽ trống lại. Bạn đã lưu nó vào thư viện, nên bản đó vẫn còn.</string>
++    <string name="picture_clear_kept_body">Nút sẽ trống lại. Nếu tự lưu đã giữ nó, nó cũng bị xóa khỏi Lịch sử; bản bạn đã giữ hoặc gắn sao vẫn còn.</string>
++    <string name="picture_clear_unsaved_body">Nút sẽ trống lại. Ảnh CHƯA được lưu vào thư viện, và Chạy sẽ tạo ảnh khác trừ khi seed đã khóa.</string>
++    <string name="objects_choose">Chọn (các) vật thể</string>
++    <string name="objects_choose_hint">Tạo mặt nạ phần cần lấy. Các vùng tách rời sẽ thành các vật thể riêng, mỗi cái đặt riêng.</string>
++    <string name="objects_this_unreadable">không đọc được ảnh này. Chọn ảnh khác</string>
++    <string name="objects_opening_photo">đang mở ảnh…</string>
++    <string name="objects_reading_photo">đang đọc ảnh…</string>
++    <string name="lora_none_add">Máy này chưa có LoRA nào. Thêm một cái và nó sẽ hiện ở đây.</string>
++    <string name="lora_none_settings">Máy này chưa có LoRA nào.</string>
++    <string name="lora_no_match">Không có LoRA nào khớp.</string>
++    <string name="lora_missing">không có trên máy này. Nhập nó hoặc bỏ tích</string>
++    <string name="lora_cd_note">ghi chú cho %1$s</string>
++    <string name="lora_note_hint">Dòng đầu ghi từ kích hoạt, sau đó là độ mạnh, cài đặt, cách dùng…</string>
++    <string name="lora_note_copied">Đã sao chép ghi chú</string>
++    <string name="lora_add_prompt">Thêm vào prompt</string>
++    <string name="lora_replace_prompt">Thay prompt</string>
++    <string name="lora_added_prompt">Đã thêm vào prompt: %1$s</string>
++    <string name="lora_prompt_replaced">Đã thay prompt bằng: %1$s</string>
++    <string name="lora_no_prompt">Không có nút prompt nào nối vào bộ lấy mẫu này. Hãy sao chép thay vào đó</string>
++    <string name="lora_delete_title">Xóa %1$s?</string>
++    <string name="lora_delete_body">Nó sẽ bị xóa khỏi máy này. Nút nào ghi tên nó sẽ không chạy cho tới khi bạn thêm lại hoặc bỏ tích.</string>
++    <string name="results_cd_remove_favourite">bỏ khỏi yêu thích</string>
++    <string name="results_cd_upscale_picture">phóng to ảnh này</string>
++    <string name="results_empty">Chưa giữ gì.\n\nChạy một thứ rồi bấm ngôi sao hoặc biểu tượng đĩa. Đồ thị tạo ra nó cũng được giữ, nên sau này bạn có thể mở lại cả luồng thay vì chỉ xem ảnh.</string>
++    <string name="results_upscaling_notice">Đang phóng to bằng %1$s… kết quả sẽ hiện ở đây thành mục mới.</string>
++    <string name="results_favourites">Yêu thích</string>
++    <string name="results_cd_filter">lọc các kết quả này</string>
++    <string name="results_cd_clear_filter">bỏ bộ lọc</string>
++    <string name="results_no_favourites">Chưa gắn sao gì. Bấm ngôi sao trên một ảnh để thấy nó ở đây.</string>
++    <string name="results_selected">Đã chọn %1$d</string>
++    <string name="results_cd_unstar_selected">bỏ sao các mục đã chọn</string>
++    <string name="results_cd_star_selected">gắn sao các mục đã chọn</string>
++    <string name="results_cd_delete_selected">xóa các mục đã chọn</string>
++    <string name="results_cd_save_selected">lưu các mục đã chọn vào thư viện</string>
++    <string name="results_cd_share_selected">chia sẻ các mục đã chọn</string>
++    <string name="results_cd_stop_selecting">thôi chọn</string>
++    <string name="results_cd_add_favourite">thêm vào yêu thích</string>
++    <string name="results_cd_save_gallery">lưu vào thư viện</string>
++    <string name="results_only_picture_to_flow">Chỉ ảnh mới gửi được vào luồng</string>
++    <string name="results_kept_mb">Đã giữ %1$d · %2$d MB</string>
++    <plurals name="results_share_count">
++        <item quantity="other">Chia sẻ %1$d</item>
++    </plurals>
++    <plurals name="results_share_images">
++        <item quantity="other">Chia sẻ %1$d ảnh</item>
++    </plurals>
++    <plurals name="results_share_workflows">
++        <item quantity="other">Chia sẻ %1$d luồng</item>
++    </plurals>
++    <string name="results_save_selected_title">Lưu %1$d mục vào thư viện?</string>
++    <string name="results_save_selected_body">Mỗi mục được ghi vào Pictures/%1$s ở kích thước đầy đủ. Chọn nhiều có thể mất một lúc và tốn nhiều chỗ.</string>
++    <string name="results_save_count">Lưu %1$d</string>
++    <string name="results_delete_batch_title">Xóa lượt hàng loạt này?</string>
++    <string name="results_delete_batch_body">Cả %1$d ảnh và các luồng đã tạo ra chúng sẽ mất, và không hoàn tác được.\n\nBản sao đã lưu vào thư viện không bị ảnh hưởng.</string>
++    <string name="results_delete_count">Xóa %1$d</string>
++    <string name="results_delete_selected_title">Xóa %1$d ảnh?</string>
++    <string name="results_delete_selected_body">Mỗi ảnh và luồng tạo ra nó đều mất, và không hoàn tác được.\n\nBản sao đã lưu vào thư viện không bị ảnh hưởng.</string>
++    <string name="review_title">Duyệt</string>
++    <string name="review_progress">%1$d / %2$d · %3$d sẽ xóa</string>
++    <string name="review_cd_back">Về ảnh trước</string>
++    <string name="review_cd_close">Xong việc duyệt</string>
++    <string name="review_loading">Đang tải ảnh…</string>
++    <string name="review_marked">Sẽ xóa</string>
++    <string name="review_keep">Giữ</string>
++    <string name="results_cd_review_selected">Duyệt từng ảnh đã chọn</string>
++    <string name="review_offer_title">Đã xong %1$d ảnh</string>
++    <string name="review_offer_body">Xem lần lượt từng ảnh để giữ hoặc xóa? Bạn cũng có thể làm sau: chọn ảnh trong Kết quả rồi bấm Duyệt.</string>
++    <string name="review_offer_yes">Duyệt</string>
++    <string name="review_offer_later">Để sau</string>
++    <string name="results_delete_picture_title">Xóa ảnh này?</string>
++    <string name="results_delete_picture_body">Ảnh và luồng tạo ra nó đều mất, và không hoàn tác được.\n\nBản sao bạn đã lưu vào thư viện không bị ảnh hưởng.</string>
++    <plurals name="results_pictures">
++        <item quantity="other">%1$d ảnh</item>
++    </plurals>
++    <string name="results_cd_share_flow">chia sẻ luồng đã tạo ra nó</string>
++    <string name="results_cd_clip">một clip</string>
++    <string name="results_unreadable">không đọc được ảnh này</string>
++    <string name="results_info">Thông tin</string>
++    <string name="results_copy_all">Sao chép tất cả</string>
++    <string name="transfer_hint">Nhấn giữ các dòng tô màu để dùng chúng cho luồng đang mở.</string>
++    <string name="transfer_use_n">Dùng %1$d</string>
++    <string name="transfer_title">Dùng cho luồng đang mở</string>
++    <string name="transfer_use">Dùng</string>
++    <string name="transfer_skip">Bỏ qua</string>
++    <string name="transfer_append">Thêm vào cuối prompt thay vì thay thế</string>
++    <string name="transfer_no_target">Luồng đang mở không có nút nào nhận cái này.</string>
++    <string name="transfer_picture">Ảnh</string>
++    <string name="transfer_prompt">Prompt</string>
++    <string name="transfer_negative">Phủ định</string>
++    <string name="transfer_seed">Seed (khóa)</string>
++    <string name="transfer_new_image_node">Nút ảnh mới</string>
++    <string name="results_filter">Lọc</string>
++    <string name="results_search_prompts">Tìm trong prompt</string>
++    <string name="results_no_models">Chưa có mục nào được giữ ghi tên model.</string>
++    <string name="results_filter_shown">Hiện %1$d / %2$d</string>
++    <string name="results_filter_kind">Loại</string>
++    <string name="results_kind_pictures">Ảnh</string>
++    <string name="results_kind_clips">Clip</string>
++    <string name="results_filter_prompt">Prompt hoặc kích thước chứa</string>
++    <string name="results_filter_negative">Phủ định chứa</string>
++    <string name="results_filter_seed">Seed</string>
++    <string name="results_filter_date">Ngày</string>
++    <string name="results_date_any">Mọi lúc</string>
++    <string name="results_date_today">Hôm nay</string>
++    <string name="results_date_week">7 ngày qua</string>
++    <string name="results_date_month">30 ngày qua</string>
++    <string name="results_date_year">Năm nay</string>
++    <string name="results_date_pick">Chọn ngày</string>
++    <string name="results_date_range">%1$s đến %2$s</string>
++    <string name="results_filter_sampler">Sampler</string>
++    <string name="results_filter_schedule">Lịch nhiễu</string>
++    <string name="results_filter_steps">Số bước</string>
++    <string name="results_filter_cfg">CFG</string>
++    <string name="results_filter_time">Thời gian tạo</string>
++    <string name="results_filter_seconds">%1$d giây đến %2$d giây</string>
++    <string name="results_filter_size">Kích thước</string>
++    <string name="results_filter_upscaled">Đã phóng to</string>
++    <string name="results_filter_from_image">Tạo từ ảnh (ảnh thành ảnh)</string>
++    <string name="results_filter_reference">Có dùng ảnh tham chiếu</string>
++    <string name="results_tri_any">Bất kỳ</string>
++    <string name="results_tri_yes">Có</string>
++    <string name="results_tri_no">Không</string>
++    <string name="results_filter_none">Không có</string>
++    <string name="png_info_title">Ảnh đã lưu</string>
++    <string name="png_info_note">Những gì một ảnh mang theo khi rời khỏi app.</string>
++    <string name="png_info">Ghi cách tạo vào trong ảnh</string>
++    <string name="png_info_hint">Prompt, model, seed, số bước, sampler, LoRA, điện thoại và cả luồng, ghi trong tệp PNG. CivitAI và A1111 đọc được, và Nightmare đọc lại được khi bạn nhập ảnh trên máy khác. Nó cũng đánh dấu ảnh là do AI tạo.</string>
++    <string name="share_credit">Ghi công Nightmare trên ảnh chia sẻ</string>
++    <string name="share_credit_hint">Một dải mỏng dưới mỗi ảnh bạn chia sẻ: Made with Nightmare Mobile, hoặc Created by tên bạn with Nightmare Mobile. Ảnh lưu vào thư viện và clip giữ nguyên.</string>
++    <string name="share_credit_name">Tên của bạn (không bắt buộc)</string>
++    <string name="share_credit_plain">Made with %1$s</string>
++    <string name="share_credit_named">Created by %1$s with %2$s</string>
++    <string name="share_text">Gửi kèm cách tạo dưới dạng chữ</string>
++    <string name="share_text_hint">Khi chia sẻ ảnh cũng gửi mọi thứ mục Thông tin hiện (prompt, phủ định, model, seed, số bước, sampler, kích thước, thời gian) làm nội dung tin nhắn, các app chat như Telegram và WhatsApp sẽ hiện kèm ảnh.</string>
++    <string name="run_notice_channel">Tiến trình tạo</string>
++    <string name="run_notice_title">Đang chạy %1$s</string>
++    <string name="run_notice_running">Đang tạo</string>
++    <string name="results_import">Nhập ảnh</string>
++    <string name="results_imported">Đã nhập %1$d / %2$d. Đã bỏ qua các ảnh không có thông tin Nightmare, ComfyUI hoặc A1111.</string>
++    <string name="flows_import_png_none">Ảnh này không chứa luồng Nightmare nào. Chỉ ảnh được lưu khi bật \"Ghi cách tạo\" mới có.</string>
++    <string name="flows_import_png_foreign">Đọc từ ảnh %1$s: %2$s. Ảnh được tạo bằng %3$s; luồng này dùng model đang chọn ở đây.</string>
++    <string name="import_read_prompt">prompt</string>
++    <string name="inspector_reference_size">Cỡ tham chiếu</string>
++    <string name="inspector_reference">Tham chiếu</string>
++    <string name="inspector_reference_hint">phần của ảnh này mà model đọc. Nó không được vẽ lại, và giữ nguyên tỉ lệ riêng. Nó không bao giờ bị ép theo kích thước đầu ra của bạn.</string>
++    <string name="inspector_reference_denoise_warning">⚠ Denoise đang là %1$s. Khi có nối ảnh tham chiếu, mọi giá trị dưới 1.0 sẽ dùng ảnh của bạn làm điểm bắt đầu VÀ làm tham chiếu bảo model giữ nguyên nó. Nên kết quả thường ra y như cũ. Đặt Denoise là 1.0 để chỉnh sửa.</string>
++    <string name="inspector_reference_cost_warning">⚠ ảnh tham chiếu được mã hóa theo kích thước đầu ra của bạn, không theo kích thước riêng của nó, nên %1$dx%2$d tốn khoảng %3$d MB mỗi ảnh. Trên 512x512 chưa từng chạy xong trên máy 12 GB; hãy giảm độ phân giải nếu lần chạy bị tắt.</string>
++    <string name="inspector_picture_too_small">ảnh này là %1$dx%2$d, nhỏ hơn %3$dx%4$d đang yêu cầu. Các dải bên là phần đệm, không phải cắt. Phóng to ảnh lên chỉ làm nó mờ đi.</string>
++    <string name="inspector_crop_locked">đã khóa · mở khóa để di chuyển hoặc phóng to</string>
++    <string name="inspector_crop_locked_out">đã khóa · mở khóa để di chuyển hoặc phóng to · ra %1$dx%2$d</string>
++    <string name="inspector_crop_gestures_out">kéo để di chuyển · chụm để phóng to · ra %1$dx%2$d</string>
++    <string name="inspector_crop_gestures_frame">kéo để di chuyển · chụm để phóng to · khung là đầu ra, ở kích thước riêng của nó</string>
++    <string name="inspector_allow_padding">Cho phép đệm</string>
++    <string name="inspector_enable_auto_crop">Bật tự cắt</string>
++    <string name="inspector_mask">Mặt nạ</string>
++    <string name="inspector_no_picture_to_paint">chưa có ảnh để tô. Nối một ảnh vào nút này, ảnh sẽ hiện ở đây ngay khi tính được.</string>
++    <string name="inspector_no_picture_load">Chưa có ảnh. Chọn một ảnh ở nút Tải ảnh được nối vào đây.</string>
++    <string name="inspector_wire_image">Nối một ảnh vào nút này để đóng khung nó.</string>
++    <string name="inspector_original">Gốc</string>
++    <string name="inspector_cd_original">ảnh gốc, trước khi phóng to</string>
++    <string name="inspector_upscaled">Đã phóng to</string>
++    <string name="inspector_drop_upscaled_title">Bỏ ảnh đã phóng to?</string>
++    <string name="inspector_drop_upscaled_body">Ảnh gốc ở trên sẽ thành đầu ra của nút này. Tự phóng to vẫn bật, nên lần Chạy tới sẽ phóng to lại.</string>
++    <string name="inspector_unknown_node_type">loại nút không rõ. Plugin của nó đã được nạp chưa?</string>
++    <string name="inspector_no_widgets">nút này không có điều khiển nào</string>
++    <string name="inspector_reset_node">Đặt lại nút</string>
++    <string name="inspector_delete_node">Xóa nút</string>
++    <string name="inspector_reset_title">Đặt lại nút này?</string>
++    <string name="inspector_reset">Đặt lại</string>
++    <string name="inspector_reset_body">Mọi núm trên "%1$s" về mặc định. Dây nối, vị trí trên canvas và ảnh trên nó vẫn giữ.</string>
++    <string name="inspector_reset_defaults">Về mặc định</string>
++    <string name="inspector_reset_defaults_title">Đặt lại về mặc định?</string>
++    <string name="inspector_reset_defaults_body">Số bước, CFG, bộ lập lịch và mọi cài đặt khác về mặc định của model này. Model, seed, LoRA, kích thước và mặt nạ đã tô vẫn giữ.</string>
++    <string name="inspector_none">Không có</string>
++    <string name="inspector_choose">Chọn</string>
++    <string name="inspector_change">Đổi</string>
++    <string name="inspector_checkpoint">Checkpoint</string>
++    <string name="inspector_checkpoint_family">Checkpoint · %1$s</string>
++    <string name="inspector_not_installed">%1$s · chưa cài</string>
++    <string name="inspector_cd_choose_tile">chọn ảnh cho %1$s</string>
++    <string name="inspector_cd_edit_tile">sửa %1$s</string>
++    <string name="inspector_sweep_title">Quét %1$s</string>
++    <string name="inspector_pick_up_to">chọn tối đa %1$d</string>
++    <string name="inspector_from">"từ  %1$s"</string>
++    <string name="inspector_to">"đến  %1$s"</string>
++    <string name="inspector_step">"bước  %1$s"</string>
++    <string name="inspector_not_sweeping">không quét. Núm này giữ nguyên giá trị</string>
++    <string name="inspector_sweep_runs">%1$d lần chạy · %2$s</string>
++    <string name="inspector_release">Thả</string>
++    <string name="inspector_arm">Bật</string>
++    <string name="inspector_cd_choose_image">chọn một ảnh</string>
++    <string name="inspector_cd_choose_different">chọn ảnh khác</string>
++    <string name="inspector_cd_remove_picture">gỡ ảnh này khỏi nút</string>
++    <string name="inspector_seed_random">seed ngẫu nhiên</string>
++    <string name="inspector_seed_value">seed %1$s</string>
++    <string name="inspector_cd_copy_seed">sao chép seed</string>
++    <string name="inspector_cd_release_seed">để seed ngẫu nhiên lại</string>
++    <string name="inspector_cd_keep_seed">giữ seed này cho lần Chạy tới</string>
++    <string name="models_delete_title">Xóa %1$s?</string>
++    <string name="models_delete_upscaler_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB. Luồng nào có nút Phóng to đặt dùng nó sẽ lỗi cho tới khi bạn cài lại.</string>
++    <string name="models_delete_parser_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB. Luồng nào có mặt nạ chọn theo tên sẽ không chạy cho tới khi bạn cài lại.</string>
++    <string name="models_delete_ip_adapter_body">Các luồng Swap có ảnh tham chiếu sẽ hỏi lại nó. Bộ mã hóa ảnh dùng chung, và bị xóa cùng IP-Adapter cuối cùng.</string>
++    <string name="models_delete_controlnet_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB. Các luồng Swap dùng %3$s sẽ hỏi lại nó.</string>
++    <string name="models_delete_describe_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB. Nút mô tả của prompt sẽ hỏi lại nó.</string>
++    <string name="models_delete_depth_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB. ControlNet depth nhận ảnh chụp sẽ không chạy cho tới khi bạn cài lại.</string>
++    <string name="models_delete_detailer_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB. Sửa mặt và Sửa tay sẽ hỏi lại nó ở lần Chạy tới.</string>
++    <string name="models_delete_pose_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB. ControlNet openpose nhận ảnh chụp sẽ không chạy cho tới khi bạn cài lại.</string>
++    <string name="models_delete_segmenter_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB. Luồng nào có mặt nạ chọn bằng chạm sẽ không chạy cho tới khi bạn cài lại.</string>
++    <string name="models_delete_custom_body">Giải phóng %1$d MB. Bạn đã tự nhập nó, nên muốn có lại phải nhập lại tệp zip.</string>
++    <string name="models_delete_custom_selected_body">Giải phóng %1$d MB. Bạn đã tự nhập nó, nên muốn có lại phải nhập lại tệp zip.\n\nĐây là model đang dùng, nên một model khác sẽ được chọn.</string>
++    <string name="models_delete_downloaded_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB.</string>
++    <string name="models_delete_downloaded_selected_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB.\n\nĐây là model đang dùng, nên một model khác sẽ được chọn.</string>
++    <string name="models_family_sd15">Mỗi cái khoảng 1 GB. Hãy dùng Wi-Fi.</string>
++    <string name="models_family_sd15_swap">Mỗi cái khoảng 1,3 GB. LoRA và ControlNet chọn theo từng lần tạo, chỉ 512×512. Chuyển checkpoint SD 1.5 của bạn trong npuforge thành SD1.5 Swap và nhập tệp zip ở đây.</string>
++    <string name="models_family_sdxl_swap">Mỗi cái khoảng 3,9 GB. LoRA chọn theo từng lần tạo, 1024×1024, cần 8 Elite trở lên. Chuyển checkpoint SDXL của bạn trong npuforge (1.0.11 trở lên) thành SDXL Swap có tích LoRA, rồi nhập tệp zip ở đây.</string>
++    <string name="models_family_anima">Mỗi cái khoảng 4,3 GB, và cần trống ~9 GB lúc giải nén. Chậm: khoảng 80 giây một ảnh. Đóng app khác khi đang tạo. Hãy dùng Wi-Fi.</string>
++    <string name="models_family_flux2">Klein 4B khoảng 6,7 GB, Klein 9B khoảng 10,7 GB và chậm hơn. Cần 8 Gen 3 trở lên (trên 8 Gen 3, Klein 4B là bản GGUF 6,9 GB); Klein 9B cũng chạy trên 8 Gen 2. Mọi kích thước từ 512 đến 2048. Hãy dùng Wi-Fi.</string>
++    <string name="models_family_zimage">Khoảng 8,8 GB trên 8 Elite trở lên; bản Q4_0 nhỏ hơn trên 8 Gen 3 và 8 Gen 2. Vẫn đang hoàn thiện: bị lỗi trên một số máy 8 Elite. Hãy dùng Wi-Fi.</string>
++    <string name="models_family_qwen">Khoảng 10,8 GB. Cần 8 Gen 3 trở lên. Chỉnh sửa và tạo ảnh; chậm hơn FLUX.2. Hãy dùng Wi-Fi.</string>
++    <string name="models_family_krea">Khoảng 9,5 GB. Máy 12 GB trở lên, 8 Gen 3 trở lên. Trên máy 12 GB nó tạo theo từng phần: khoảng 3,5 đến 4 phút ở 1024x1024. Chỉ tạo ảnh từ chữ; không chỉnh sửa. Hãy dùng Wi-Fi.</string>
++    <string name="models_family_animadit">Khoảng 3,2 GB. Tải tệp chính thức 4,2 GB của Anima rồi chuyển đổi trên máy, nên cần trống ~7,5 GB lúc cài. Khoảng 1 phút một ảnh ở 1024², mọi kích thước từ 512. Cần 8 Gen 1 trở lên (trên 8 Gen 1 vài phút một ảnh). Không phải model chỉnh sửa. Hãy dùng Wi-Fi.</string>
++    <string name="models_family_iris">Khoảng 5,8 GB. Tải tệp chính thức 6 GB từ speridlabs rồi chuyển đổi trên máy, nên cần trống ~10 GB lúc cài. Khoảng 2,5 phút một ảnh ở 1024x1024 trên 8 Elite. Không có VAE. Chỉ các kích thước nó được huấn luyện (mỗi cái khoảng 1 MP). Cần 8 Gen 2 trở lên. Chỉ tạo ảnh từ chữ. Hãy dùng Wi-Fi.</string>
++    <string name="models_family_moss">Khoảng 10 GB. Cần 8 Gen 3 trở lên. Model ảnh kỹ lưỡng, chi tiết, luôn áp tăng tốc 8 bước. Khoảng 35 giây ở 512x512 và 2 phút ở 1024x1024; bản 4 bước khoảng 20 giây và 1 phút trên 8 Elite. Chỉ tạo ảnh từ chữ. Hãy dùng Wi-Fi.</string>
++    <string name="models_family_ideogram">Khoảng 11,6 GB. Máy 12 GB trở lên, 8 Elite trở lên. Giỏi nhất ở chữ đọc được trong ảnh: biển hiệu, poster, nhãn. Luôn áp tăng tốc 8 bước. Khoảng 5,5 phút ở 768x768 trên 8 Elite. Chỉ tạo ảnh từ chữ. Chỉ dùng phi thương mại (giấy phép của Ideogram). Hãy dùng Wi-Fi.</string>
++    <string name="models_family_flux3">Khoảng 6,2 GB. Cần 8 Gen 3 trở lên. Model ảnh mới nhất của Black Forest Labs: chi tiết sắc nét và bám prompt tốt, 16 bước. Khoảng 45 giây ở 512x512 và 2 phút ở 1024x1024 trên 8 Elite. Chỉ tạo ảnh từ chữ. Theo giấy phép FLUX Kommunity License. Hãy dùng Wi-Fi.</string>
++    <string name="models_family_flux1">Khoảng 10,8 GB. Máy 12 GB trở lên, 8 Elite trở lên. FLUX.1 dev của Black Forest Labs: khoảng 4 phút ở 512x512 và 6 phút ở 1024x1024, 20 bước. Chỉ tạo ảnh từ chữ. Chỉ dùng phi thương mại.</string>
++    <string name="models_family_fibo2">Khoảng 8,4 GB. Cần 8 Gen 3 trở lên, 12 GB RAM. Fibo 2.0 Edit của Bria: nối một ảnh vào và nói cần đổi gì, trong 4 bước. Nó giữ phần còn lại của ảnh, và viết được chữ trên biển hiệu. Không có ảnh thì nó cũng là model tạo ảnh từ chữ: khoảng một phút ở 896x1600 trên 8 Elite. Fibo 2.0 Dev là model gốc, thêm 4,9 GB cạnh bản Edit: 30 bước, chậm hơn và sát prompt hơn (khoảng 30 phút ở 1024x1024 trên 8 Elite). RMBG 3.0 là bộ xóa nền dựng trên Edit, thêm 4,9 GB: Luồng, Xóa nền, hoặc thẻ chủ thể trong trình sửa mặt nạ (khoảng 3 phút ở 768x1024 trên 8 Elite). Giấy phép phi thương mại (Bria). Hãy dùng Wi-Fi.</string>
++    <string name="models_family_h3image">Khoảng 15 GB (13 GB nếu đã có Krea 2, dùng chung bộ mã hóa chữ). Máy 12 GB trở lên, 8 Gen 3 trở lên. Model ảnh của MiniMax, làm từ model video H3: 6 bước, không CFG: khoảng 1 phút 45 giây ở 1024x1024 trên 8 Elite (lâu hơn chút trên 8 Gen 3), và giỏi viết chữ trên biển hiệu. Chỉ tạo ảnh từ chữ. Không được cấp phép ở EU, Anh, Hàn Quốc và Mỹ. Hãy dùng Wi-Fi.</string>
++    <string name="models_family_other">Mỗi cái khoảng 3,5 GB, và cần trống ~7,5 GB lúc giải nén. Hãy dùng Wi-Fi.</string>
++    <string name="models_import_checkpoint">Nhập một checkpoint</string>
++    <string name="models_import_dit_body">Một tệp .safetensors hoặc .gguf. Checkpoint từ CivitAI hoặc Hugging Face, dùng nguyên như vậy. Không cần chuyển đổi. Bản Klein 4B và Z-Image mượn bộ mã hóa chữ và VAE (tải tối đa 2,6 GB, không tốn gì nếu đã có model đó). Bản Klein 9B và Krea 2 có bản riêng (4,8 GB và 2,6 GB). Tệp lớn hơn khoảng một nửa RAM của máy có thể bị Android đóng trong lúc tạo.</string>
++    <string name="models_import_qnn_body">Tệp zip chứa các tệp model QNN, chuyển đổi trên máy tính. SD 1.5, SDXL hoặc Anima. App tự nhận ra loại nào.</string>
++    <string name="models_name_it">Đặt tên</string>
++    <string name="models_model_name">Tên model</string>
++    <string name="models_name_reserved">Đó là tên của một model có sẵn; chọn tên khác.</string>
++    <string name="models_name_invalid">Không dùng dấu gạch chéo, dấu hai chấm hoặc dấu chấm ở đầu.</string>
++    <string name="models_name_empty_hint">Để trống để dùng tên tệp. Nó sẽ thành tên thư mục và mã được lưu trong mọi luồng.</string>
++    <string name="models_name_hint">Đây sẽ là tên thư mục và mã được lưu trong mọi luồng dùng nó.</string>
++    <string name="models_pick_file">Chọn tệp</string>
++    <string name="models_pick_zip">Chọn tệp zip</string>
++    <string name="settings_delete_translation_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB, sẽ được hỏi ở lần dịch tới.</string>
++    <string name="settings_delete_embedding_body">Prompt nào ghi tên nó sẽ được tạo mà không có embedding đó. Không báo lỗi, chỉ dùng các từ thông thường thay vào.</string>
++    <string name="flow_open_unsaved_title">Mở "%1$s"?</string>
++    <string name="flow_open_unsaved_body">Luồng trên canvas có thay đổi chưa lưu. Mở luồng này sẽ thay thế nó, và các thay đổi sẽ mất.</string>
++    <string name="flow_open_anyway">Vẫn mở</string>
++    <string name="model_ready">%1$s đã sẵn sàng</string>
++    <string name="model_needed_title">Luồng này cần một model</string>
++    <string name="model_downloaded">Đã tải xong.</string>
++    <string name="model_downloaded_run">Đã tải xong. Chạy luồng ngay?</string>
++    <string name="model_substitute_body">"%1$s" không có trên máy này và không có bản tải. Nó được nhập ở nơi khác. Tải %2$s (%3$s) và dùng nó cho luồng này thay thế?</string>
++    <string name="model_segment_needed">%1$s chưa được cài. Nút Model tách vùng của luồng này cần nó. Tải về (%2$s)?</string>
++    <string name="model_not_installed">%1$s chưa được cài. Tải về (%2$s)?</string>
++    <string name="knob_needs_title">%1$s cần tải thêm</string>
++    <string name="knob_needs_body">%1$s dùng %2$s, cái này chưa có trên máy. Tải ngay (%3$s)?</string>
++    <string name="model_download_progress">%1$d / %2$d MB · %3$s</string>
++    <string name="model_use_wifi">Hãy dùng Wi-Fi.</string>
++    <string name="model_hide">Ẩn</string>
++    <string name="model_cancel_download">Hủy tải</string>
++    <string name="model_not_now">Để sau</string>
++    <string name="harness_sampling_progress">"lấy mẫu  %1$d / %2$d"</string>
++    <string name="harness_cd_latest_vae">đầu ra vae_decode mới nhất</string>
++    <string name="run_picture_unreadable">Không đọc được ảnh đó</string>
++    <string name="model_downloaded_named">Đã tải %1$s</string>
++    <string name="model_download_failed">%1$s thất bại. %2$s</string>
++    <string name="models_import_incomplete">Đã nhập %1$s nhưng chưa đủ: thiếu %2$s</string>
++    <string name="models_import_failed">nhập thất bại: %1$s</string>
++    <string name="models_needs_ram">%1$s cần điện thoại có %3$d GB RAM; máy này có %2$d GB</string>
++    <string name="models_needs_arch">%1$s cần kiến trúc HTP %2$d trở lên; máy này báo %3$d</string>
++    <string name="models_not_on_chip">%1$s chưa chạy được trên %2$s: mọi cách chạy ở đó đều ra nhiễu</string>
++    <string name="models_no_engine_arch">%1$s chưa chạy được trên NPU của máy này (v%2$d): engine mà các model này dùng chưa được dựng cho nó. Các model SD 1.5, SDXL và Anima thì chạy được</string>
++    <string name="dit_no_engine_arch">Chưa chạy được trên NPU này (v%1$d): engine mà các model này dùng chưa được dựng cho nó</string>
++    <string name="dit_no_hmx">Chạy với khối ma trận của NPU tắt và giải mã trên CPU ở %1$s: ảnh đúng nhưng chậm hơn nhiều (Z-Image trên 8s Gen 4: khoảng 23 phút ở 512, 47 phút ở 1024). ⋮ Thử NPU giúp tìm cách sửa nhanh hơn</string>
++    <string name="dit_hvx_only">Trên %1$s các model DiT chạy bằng CPU: NPU ở đó không bao giờ xong bước đầu tiên. Chậm: ảnh 512x512 mất khoảng 15 đến 20 phút</string>
++    <string name="dit_chip_blocked">Chưa chạy được trên %1$s: mọi lần thử ở đó đều ra nhiễu. Nếu đã cài, xóa nó để giải phóng chỗ</string>
++    <string name="test_npu">Thử NPU</string>
++    <string name="diagnose">Chẩn đoán</string>
++    <string name="diagnose_note">Ảnh này ra một màu phẳng. Chẩn đoán sẽ tạo một ảnh nhỏ tối đa %1$d lần, mỗi lần chuyển một phần ra khỏi NPU, rồi thêm vào báo cáo này những lần ra ảnh sạch. Khoảng 10 đến 25 phút.</string>
++    <string name="diagnose_report_title">Chẩn đoán ảnh trống</string>
++    <string name="diagnose_starting">Đang bắt đầu…</string>
++    <string name="diagnose_progress">%1$d / %2$d: %3$s</string>
++    <string name="diagnose_keep_open">Giữ app mở. Báo cáo sẽ mở khi xong; chia sẻ như bình thường.</string>
++    <string name="diagnose_picture_note">Chẩn đoán sẽ tạo lại ảnh này tối đa %1$d lần, với cài đặt và seed của chính nó, mỗi lần chuyển một phần ra khỏi NPU, và giữ mọi ảnh trong Kết quả thành một nhóm, ghi nhãn theo phần đã chuyển. Ảnh nào ra đúng sẽ chỉ ra phần cần sửa. Mất khoảng %1$d lần thời gian của ảnh này.</string>
++    <string name="diagnose_picture_report_title">Chẩn đoán một ảnh</string>
++    <string name="upscale_no_upscaler">phóng to thất bại. Không có bộ phóng to tên %1$s</string>
++    <string name="upscale_picture_gone">phóng to thất bại. Tệp ảnh đó đã mất</string>
++    <string name="upscale_with">Đang phóng to bằng %1$s…</string>
++    <string name="upscale_backend_failed">không khởi động được backend để phóng to</string>
++    <string name="upscale_failed">phóng to thất bại. %1$s</string>
++    <string name="upscale_kept">Đã phóng to. Giữ thành kết quả mới</string>
++    <string name="upscale_not_done">Chưa phóng to: %1$s</string>
++    <string name="upscale_output_checkbox">Phóng to là một ô tích trên nút đầu ra</string>
++    <string name="upscale_already_running">Đang phóng to bằng %1$s</string>
++    <string name="upscale_pictures_only">Phóng to chỉ dùng cho ảnh, không cho clip</string>
++    <string name="upscale_too_big">Quá lớn để phóng to: %1$dx%2$d. Chỉ ảnh có cạnh dài tối đa %3$d px (%4$d px sau khi 2x).</string>
++    <string name="run_already_running">đang có việc chạy. Thử lại khi nó xong</string>
++    <string name="models_finish_move">%1$s vẫn còn một phần trong thư mục model kia. Hoàn tất việc chuyển trong Cài đặt → Tải về</string>
++    <string name="models_use_named">Dùng %1$s</string>
++    <string name="models_use_video">Dùng các model video</string>
++    <string name="run_picture_not_in_memory">Ảnh đó không còn trong bộ nhớ. Chạy lại</string>
++    <string name="save_clip_gallery">Đã lưu clip vào thư viện</string>
++    <string name="save_gallery">Đã lưu vào thư viện</string>
++    <string name="save_failed">Không lưu được: %1$s</string>
++    <string name="share_failed">Không chia sẻ được: %1$s</string>
++    <string name="share_picture_missing">Ảnh đó không còn</string>
++    <string name="share_flow_unreadable">Không đọc được luồng đó</string>
++    <string name="share_named_flow_unreadable">Không đọc được "%1$s"</string>
++    <string name="save_count_gallery">Đã lưu %1$s vào thư viện</string>
++    <string name="save_nothing">không có gì để lưu</string>
++    <string name="mask_objects_not_found">không tìm thấy %1$s trong ảnh này. Hãy tô vùng cần vẽ lại</string>
++    <string name="batch_nothing_to_sweep_values">không có gì để quét. Kiểm tra lại các giá trị</string>
++    <string name="batch_nothing_to_collect">không có gì để thu. Đồ thị này không tạo ảnh cuối</string>
++    <string name="batch_two_endings">có hai điểm kết thúc (%1$s). Một lượt quét cần một</string>
++    <string name="models_named_not_installed">%1$s chưa được cài</string>
++    <string name="models_named_incomplete">%1$s chưa đủ: thiếu %2$s</string>
++    <string name="hint_fixed_family_shape">họ model này tạo cố định %1$s rồi cắt theo khung. Không cần nạp lại, nhưng ảnh rộng hơn không phải ảnh lớn hơn</string>
++    <string name="knob_subseed">Seed biến thể</string>
++    <string name="knob_subseed_strength">Độ mạnh biến thể</string>
++    <string name="hint_subseed">Một seed thứ hai, trộn vào theo Độ mạnh biến thể: vẫn ảnh đó, xê dịch chút ít.</string>
++    <string name="hint_subseed_strength">Lấy bao nhiêu từ seed biến thể: 0 là chỉ seed gốc, giá trị nhỏ (0.05 đến 0.3) giữ ảnh và đổi chi tiết, 1 là chỉ seed biến thể.</string>
++    <string name="hint_seed_picture">0 = ảnh mới mỗi lần Chạy. Gõ seed hiện trên nút để lấy lại đúng ảnh đó.</string>
++    <string name="hint_sampler">sampler; model chưng cất thường cần đúng loại mà tác giả công bố</string>
++    <string name="hint_prompt_cond">vẽ cái gì: sampler đọc nó qua dây cond</string>
++    <string name="hint_what_draw">vẽ cái gì</string>
++    <string name="hint_negative">những gì không muốn có trong ảnh</string>
++    <string name="hint_encoding_noise_picture">nhiễu mã hóa, không phải seed của ảnh. Nó chỉ đổi kết quả rất ít, nên để cố định. Seed của nút lấy mẫu mới là cái quan trọng.</string>
++    <string name="hint_paint_picture_above">tô lên ảnh ở trên</string>
++    <string name="hint_mask_grow">nới rộng hoặc thu hẹp vùng đã chạm hoặc đã chọn</string>
++    <string name="hint_mask_feather">làm mềm viền mặt nạ</string>
++    <string name="hint_only_masked_full">Tạo trên vùng cắt quanh mặt nạ: chi tiết hơn ở chỗ bạn tô, phần còn lại của ảnh giữ nguyên độ phân giải. Bỏ qua khi mặt nạ phủ gần hết ảnh.</string>
++    <string name="hint_stitch_full">Tắt: kết quả là khung bạn chọn. Bật: nó được dán lại vào cả ảnh gốc, ở kích thước riêng của ảnh.</string>
++    <string name="hint_upscaler">dùng trọng số phóng to nào. Cài chúng trong Model</string>
++    <string name="hint_tap_select">chạm vào vật thể trong trình sửa mặt nạ để chọn, thay vì tô bằng tay</string>
++    <string name="hint_pick_select">tự tạo mặt nạ quần áo, mặt, tóc, giày hoặc túi trên mọi ảnh mới, thay vì tô bằng tay</string>
++    <string name="hint_auto_crop_inpaint">vừa cả ảnh, đệm phần không lấp đầy khung. Không có khung cắt</string>
++    <string name="hint_auto_crop_image">cắt giữa ảnh theo khung, ở kích thước gần với tỉ lệ của nó nhất. Không có khung cắt</string>
++    <string name="hint_drag_frame">kéo khung trên ảnh</string>
++    <string name="hint_drag_reference">kéo vùng trên ảnh tham chiếu</string>
++    <string name="hint_reference_edge">cạnh dài nhất mà ảnh tham chiếu được gửi đi, giữ nguyên tỉ lệ. Cái này KHÔNG đổi bộ nhớ. Ảnh tham chiếu luôn được mã hóa theo kích thước đầu ra dù bạn gửi gì. Nó chỉ đổi mức chi tiết model đọc được</string>
++    <string name="hint_pad">cái gì lấp khung ở chỗ vượt ra ngoài ảnh</string>
++    <string name="hint_allow_pad">thu nhỏ ra ngoài ảnh và lấp phần còn lại bằng lựa chọn Đệm. Màu xanh lá cho LoRA outpaint</string>
++    <string name="hint_paint_redo">tô vùng cần làm lại</string>
++    <string name="hint_only_masked_short">tạo trên vùng cắt quanh mặt nạ: chi tiết hơn ở chỗ bạn tô</string>
++    <string name="hint_stitch_short">tắt: kết quả là khung bạn chọn. bật: nó được dán lại vào cả ảnh</string>
++    <string name="hint_cfg_distilled">1 là mức mà các model này được chưng cất. Trên 1 thì prompt phủ định bắt đầu được đọc, và mỗi bước tốn gấp khoảng đôi thời gian</string>
++    <string name="hint_flow_shift">Flow shift. 0 dùng giá trị của model (Z-Image 3, NitroFusion 2 6). Cao hơn thì dành nhiều bước cho bố cục, thấp hơn cho chi tiết nhỏ. Thay đổi sẽ nạp lại model, mất vài giây</string>
++    <string name="hint_dit_size">mọi kích thước theo bước %1$d pixel, cạnh nào cũng được. Không cần nạp lại, ảnh lớn hơn mất thời gian tương ứng</string>
++    <string name="hint_dit_shape">đặt Rộng và Cao theo tỉ lệ này ở kích thước gần như cũ. Thanh trượt bên dưới để chỉnh tinh. Không cần nạp lại</string>
++    <string name="hint_fixed_sizes">chỉ các kích thước model này được huấn luyện. Cỡ khác sẽ bị vỡ khối. Không cần nạp lại</string>
++    <string name="hint_loras">bộ bổ trợ áp lên trên checkpoint này</string>
++    <string name="hint_controlnet">canny tìm đường viền của ảnh; depth và openpose nhận bản đồ độ sâu hoặc khung xương tư thế làm sẵn</string>
++    <string name="hint_ip_adapter">plus chép chủ thể và phong cách của ảnh tham chiếu; face theo một khuôn mặt</string>
++    <string name="hint_autosave">giữ mọi lần Chạy trong Kết quả</string>
++    <string name="hint_auto_upscale">phóng to kết quả trước khi giữ. Ảnh ở trên được giữ làm bản trước</string>
++    <string name="hint_upscale_scale">lớn hơn bao nhiêu: ảnh sẽ vượt 4096 px thì lấy cỡ lớn nhất vừa</string>
++    <string name="hint_video_prompt">làm chuyển động cái gì</string>
++    <string name="hint_seed_first_frame">0 = khung hình đầu mới mỗi lần Chạy. Gõ seed hiện trên nút để lấy lại đúng cái đó.</string>
++    <string name="hint_encoding_noise_clip">nhiễu mã hóa, không phải seed của clip. Nó chỉ đổi kết quả rất ít, nên để cố định. Seed của nút lấy mẫu mới là cái quan trọng.</string>
++    <string name="hint_seed_clip_that_one">0 = clip mới mỗi lần Chạy. Gõ seed hiện trên nút để lấy lại đúng clip đó.</string>
++    <string name="hint_seed_clip">0 = clip mới mỗi lần Chạy. Gõ seed hiện trên nút để lấy lại nó.</string>
++    <string name="hint_video_upscale">2x lên 1024x640 bằng QuickSRNet. Tắt thì tạo 512x320 và nhanh hơn chút.</string>
++    <string name="hint_video_save">ghi tệp MP4 vào Movies/Nightmare, tồn tại lâu hơn bộ nhớ đệm của app</string>
++    <string name="flow_txt2img_name">Chữ thành ảnh</string>
++    <string name="flow_txt2img_about">Nhập prompt, ra một ảnh. Luồng nên bắt đầu.</string>
++    <string name="flow_img2img_name">Ảnh thành ảnh</string>
++    <string name="flow_img2img_about">Một ảnh từ thư viện, vẽ lại theo mức độ bạn chọn.</string>
++    <string name="flow_inpaint_name">Inpaint: tô vùng cần làm lại</string>
++    <string name="flow_inpaint_about">Tô lên một phần ảnh và chỉ phần đó được vẽ lại. Mở sampler và chạm Mặt nạ để tô.</string>
++    <string name="flow_upscale_name">Phóng to ảnh</string>
++    <string name="flow_upscale_about">Một ảnh từ thư viện, phóng to 4x. Không cần checkpoint. Bộ phóng to là một model nhỏ riêng, cài trong Model.</string>
++    <string name="flow_face_edit_name">Chỉnh khuôn mặt</string>
++    <string name="flow_face_edit_about">Các khuôn mặt trong ảnh, chỉnh bằng thanh trượt: cười, mắt, hướng nhìn, miệng và xoay đầu. Không cần checkpoint.</string>
++    <string name="flow_swap_t2i_name">Chữ thành ảnh: LoRA, ControlNet, IP-Adapter</string>
++    <string name="flow_swap_t2i_about">Một model Swap (SD 1.5 hoặc SDXL) với LoRA, ControlNet và ảnh tham chiếu IP-Adapter, tất cả chọn theo từng lần tạo trên sampler. Bật từng cái trong ô của nó.</string>
++    <string name="flow_swap_i2i_name">Ảnh thành ảnh: LoRA, ControlNet, IP-Adapter</string>
++    <string name="flow_swap_i2i_about">Một ảnh được model Swap vẽ lại, với cả ba thứ trên. ControlNet đọc chính ảnh đó trừ khi bạn đưa ảnh khác.</string>
++    <string name="flow_flux_edit_name">Sửa ảnh</string>
++    <string name="flow_flux_edit_about">FLUX.2 Klein, FLUX.3 Klein, Qwen Image 2.1 hoặc Fibo 2.0 Edit, trên 8 Gen 3 trở lên (bản thử trên 8 Gen 3). Một ảnh và một prompt: cả ảnh được vẽ lại theo prompt, chứ không chỉ chỉnh nhẹ. Nối ảnh thứ hai vào cổng reference và gọi chúng là image 1 và image 2 trong prompt.</string>
++    <string name="flow_remove_bg_name">Xóa nền</string>
++    <string name="flow_remove_bg_about">Ảnh được làm trong suốt phần nền, lưu thành PNG. Tóc và viền mềm vẫn giữ mềm. RMBG 3.0 của Bria, trên 8 Gen 3 trở lên.</string>
++    <string name="flow_t2v_name">Chữ thành video</string>
++    <string name="flow_t2v_about">Từ prompt ra một clip. Mặc định là Wan 2.2 Turbo (vài phút, đẹp hơn nhiều); đổi nút video sang Neodragon để có 2 giây trong khoảng 30 giây.</string>
++    <string name="flow_i2v_name">Ảnh thành video</string>
++    <string name="flow_t2v14_name">Chữ thành video (14B)</string>
++    <string name="flow_h3ref_name">Tham chiếu thành video</string>
++    <string name="flow_h3ref_about">Chủ thể trong ảnh của bạn (người, thú cưng, sản phẩm) trong một cảnh mới bạn mô tả, có âm thanh, bằng MiniMax H3 Reference. Chậm: khoảng 8 phút cho 1,6 giây trên 8 Elite.</string>
++    <string name="title_i2v14">Ảnh thành video (14B)</string>
++    <string name="flow_t2v14_about">Model ảnh của bạn tạo khung hình đầu từ prompt, rồi Wan 2.2 14B làm nó chuyển động: chuyển động và chi tiết đẹp nhất, nhưng chậm. Kiểm tra ảnh trước: ảnh mới mất vài giây, clip mới mất vài phút.</string>
++    <string name="flow_i2v_about">Một ảnh làm khung hình đầu của clip, chuyển động theo prompt. Mặc định là Wan 2.2 Turbo; chọn Neodragon trên nút video để nhanh hơn.</string>
++    <string name="hint_wan_seconds">Độ dài clip tính bằng giây, mỗi giây 24 khung hình; 0 tạo một ảnh tĩnh. 5 giây ở 480p mất khoảng 3 phút trên 8 Elite.</string>
++    <string name="hint_wan_size">Nên dùng: 1280x704 hoặc 704x1280, cỡ Wan 2.2 được làm cho. 832x480 hoặc 480x832 nhanh gấp khoảng ba lần nhưng có thể mờ hoặc méo. Tỉ lệ nào cũng được với tối đa số điểm ảnh của 1280x704; vượt quá thì cạnh kia tự thu lại.</string>
++    <string name="hint_wan14_size">Nên dùng: 1280x720 hoặc 720x1280 cho khuôn mặt và chi tiết nhỏ (khoảng 12 phút cho 1 giây trên 8 Elite). 832x480 hoặc 480x832 để thử ý tưởng trước (khoảng 5 phút cho 1 giây), nhưng mặt sẽ mờ. Tỉ lệ nào cũng được với tối đa số điểm ảnh của 1280x720; vượt quá thì cạnh kia tự thu lại.</string>
++    <string name="hint_wan13_size">832x480 hoặc 480x832 là cỡ gốc và lớn nhất nó tạo được. Nhỏ hơn thì nhanh hơn. Tỉ lệ nào cũng được với tối đa số điểm ảnh của 832x480; vượt quá thì cạnh kia tự thu lại.</string>
++    <string name="wan_too_big_seconds">%1$s cho %2$s giây có lẽ quá sức NPU của máy này. Ở cỡ này vừa khoảng %3$s giây</string>
++    <string name="wan_too_big_any">%1$s có lẽ quá sức NPU của máy này ở mọi độ dài. Thử cỡ nhỏ hơn</string>
++    <string name="wan_shape_differs">Ảnh có tỉ lệ %1$s, khác với tỉ lệ %2$s của clip: ảnh sẽ bị cắt cho vừa.</string>
++    <string name="wan_match_picture">Theo ảnh (%1$s)</string>
++    <string name="knob_cfg">CFG</string>
++    <string name="knob_shift">Shift</string>
++    <string name="knob_loras">LoRA</string>
++    <string name="knob_output_width">Chiều rộng đầu ra</string>
++    <string name="knob_output_height">Chiều cao đầu ra</string>
++    <string name="knob_width">Rộng</string>
++    <string name="knob_height">Cao</string>
++    <string name="knob_picture">Ảnh</string>
++    <string name="knob_stitch">Ghép vào ảnh gốc</string>
++    <string name="knob_ip_strength">Độ mạnh IP</string>
++    <string name="knob_ip_adapter">IP-Adapter</string>
++    <string name="knob_ip_picture">Ảnh IP-Adapter</string>
++    <string name="knob_prompt">Prompt</string>
++    <string name="knob_negative">Phủ định</string>
++    <string name="knob_seed">Seed</string>
++    <string name="knob_steps">Số bước</string>
++    <string name="knob_scheduler">Bộ lập lịch</string>
++    <string name="knob_denoise">Denoise</string>
++    <string name="knob_model">Model</string>
++    <string name="knob_x">X</string>
++    <string name="knob_y">Y</string>
++    <string name="knob_pad">Đệm</string>
++    <string name="knob_grow">Nới</string>
++    <string name="knob_size">Kích thước</string>
++    <string name="knob_feather">Làm mềm viền</string>
++    <string name="knob_controlnet">ControlNet</string>
++    <string name="knob_upscaler">Bộ phóng to</string>
++    <string name="knob_scale">Tỉ lệ</string>
++    <string name="knob_name">Tên</string>
++    <string name="knob_save">Lưu</string>
++    <string name="knob_auto_crop">Tự cắt</string>
++    <string name="knob_allow_padding">Cho phép đệm</string>
++    <string name="knob_auto_upscale">Tự phóng to</string>
++    <string name="knob_match_colours">Giữ màu gốc</string>
++    <string name="knob_auto_colour">Tự chỉnh màu</string>
++    <string name="knob_adjust_colours">Chỉnh màu</string>
++    <string name="knob_brightness">Độ sáng</string>
++    <string name="knob_contrast">Tương phản</string>
++    <string name="knob_saturation">Độ bão hòa</string>
++    <string name="knob_warmth">Độ ấm</string>
++    <string name="hint_match_colours">Giữ màu của ảnh đưa vào: ảnh thành ảnh, inpaint và Sửa mặt hay tay trả về đúng màu đó, không có đường nối lệch màu. Không làm gì khi không có ảnh đưa vào và không sửa gì.</string>
++    <string name="hint_auto_colour">Sửa ảnh xỉn hoặc ám màu: làm vùng tối nhất tối và vùng sáng nhất sáng, bỏ ám màu. Cảnh ấm vẫn giữ ấm.</string>
++    <string name="hint_adjust_colours">Hiện bốn thanh trượt (độ sáng, tương phản, độ bão hòa, độ ấm) để chỉnh ảnh bằng tay, sau Tự chỉnh màu. Áp dụng ngay sẽ hiện thay đổi trên ảnh cuối mà không phải tạo lại.</string>
++    <string name="hint_warmth">Dưới 0 thì lạnh hơn (xanh hơn), trên 0 thì ấm hơn (cam hơn).</string>
++    <string name="knob_enlarge">Phóng to ×2</string>
++    <string name="knob_fix_seed">Seed sửa</string>
++    <string name="hint_fix_seed">Seed cho phần sửa. 0 = khuôn mặt hoặc bàn tay mới mỗi lần Chạy: khóa seed của ảnh rồi Chạy lại để giữ ảnh và thử cái khác. Gõ số hiện ra để lấy lại đúng lần sửa đó.</string>
++    <string name="run_detail_reused">ảnh là ảnh của lần chạy trước: chỉ chạy phần sửa</string>
++    <string name="log_fix_seed_locked">seed sửa: %1$s</string>
++    <string name="log_fix_seed_random">seed sửa: ngẫu nhiên</string>
++    <string name="knob_fix_faces">Sửa mặt</string>
++    <string name="knob_fix_hands">Sửa tay</string>
++    <string name="knob_detail_denoise">Độ mạnh sửa</string>
++    <string name="detect_settings">Cài đặt nhận diện</string>
++    <string name="detect_settings_sub">Cách tìm khuôn mặt và bàn tay, và cách hòa phần sửa vào</string>
++    <string name="detect_tab_faces">Khuôn mặt</string>
++    <string name="detect_tab_hands">Bàn tay</string>
++    <string name="detect_found">Tìm thấy %1$d ở độ tin cậy này, %2$d sẽ được sửa</string>
++    <string name="detect_looking">Đang tìm…</string>
++    <string name="detect_render_first">Tạo ảnh một lần để xem bộ nhận diện tìm thấy gì trên ảnh của bạn.</string>
++    <string name="detect_no_detector">Chưa cài bộ nhận diện mặt và tay: tải nó trong Model, Công cụ.</string>
++    <string name="detect_legend">Nét liền: sẽ được sửa, kèm hình bầu dục có đệm được vẽ lại. Nét đứt: tìm thấy nhưng bỏ qua (dưới độ tin cậy, quá nhỏ, hoặc ngoài 4 cái lớn nhất). Vòng tô bóng là viền mềm.</string>
++    <string name="detect_reset">Về mặc định</string>
++    <string name="knob_detect_conf">Độ tin cậy</string>
++    <string name="knob_detect_pad">Đệm</string>
++    <string name="knob_detect_blur">Làm mờ mặt nạ</string>
++    <string name="hint_detect_conf">Thấp hơn thì tìm được cái nhỏ hoặc mờ, cao hơn thì bỏ qua những thứ chỉ trông giống</string>
++    <string name="hint_detect_pad">Phần vẽ lại lan ra bao xa so với chỗ tìm thấy (tóc, tai, cổ tay)</string>
++    <string name="hint_detect_blur">Viền của mảng vẽ lại mềm tới đâu</string>
++    <string name="hint_detect_denoise">Vẽ lại bao nhiêu, chỉ cho thẻ này. Khi chưa chỉnh, nó theo Độ mạnh sửa</string>
++    <string name="hint_fix_faces">Sau khi tạo: tìm từng khuôn mặt và vẽ lại cận cảnh bằng prompt và model này, rồi hòa vào lại (ADetailer). Cần bộ nhận diện mặt và tay trong Model, Công cụ. Mỗi khuôn mặt thêm một lần tạo.</string>
++    <string name="hint_fix_hands">Sau khi tạo: tìm từng bàn tay và vẽ lại cận cảnh, giống Sửa mặt. Mỗi bàn tay thêm một lần tạo.</string>
++    <string name="more_options">Thêm tùy chọn</string>
++    <string name="post_every_run">Sau mỗi lần Chạy</string>
++    <string name="post_upscale_title">Phóng to</string>
++    <string name="post_upscale_desc">Phóng to ảnh trước khi giữ. Ảnh ở trên giữ nguyên như lúc tạo.</string>
++    <string name="post_upscale_now">Phóng to</string>
++    <string name="post_colour_title">Chỉnh màu tự động</string>
++    <string name="post_colour_desc">Sửa ảnh xỉn hoặc ám màu: tối tối hơn, sáng sáng hơn, bỏ ám màu. Cảnh ấm vẫn giữ ấm.</string>
++    <string name="post_colour_now">Chỉnh</string>
++    <string name="post_adjust_title">Chỉnh màu</string>
++    <string name="post_adjust_desc">Độ sáng, tương phản, độ bão hòa và độ ấm, áp sau Chỉnh màu tự động.</string>
++    <string name="post_adjust_now">Chỉnh</string>
++    <string name="post_processing">Hậu kỳ</string>
++    <string name="more_options_on">Bật: %1$s</string>
++    <string name="hint_detail_denoise">Vẽ lại bao nhiêu phần của mỗi khuôn mặt hoặc bàn tay. 0.4 giữ tư thế và sửa chi tiết; cao hơn thì đổi nhiều hơn.</string>
++    <string name="run_detail_no_detector">Đã bỏ qua Sửa mặt và tay: chưa cài bộ nhận diện mặt và tay. Tải nó trong Model, Công cụ</string>
++    <string name="run_detail_no_square">Đã bỏ qua Sửa mặt và tay: không nạp được model ở %1$dx%2$d cho việc này</string>
++    <string name="run_detail_faces">đang sửa mặt: tìm thấy %1$d</string>
++    <string name="run_detail_hands">đang sửa tay: tìm thấy %1$d</string>
++    <string name="run_detail_failed">Sửa mặt và tay không vẽ lại được: %1$s. Ảnh được giữ nguyên</string>
++    <string name="run_detail_skipped">%1$d cái đã ở cỡ đầy đủ, giữ nguyên</string>
++    <string name="knob_autosave">Tự lưu</string>
++    <string name="knob_only_masked">Chỉ vùng mặt nạ</string>
++    <string name="knob_tap_select">Chạm để chọn</string>
++    <string name="knob_pick_select">Chọn theo loại</string>
++    <string name="knob_locked">"%1$s  (đã khóa)"</string>
++    <plurals name="log_batching_seeds">
++        <item quantity="other">Chạy hàng loạt %1$d seed</item>
++    </plurals>
++    <string name="log_labeled_status">%1$s · %2$s</string>
++    <string name="log_cd_release_seed_sweep">bỏ quét seed</string>
++    <string name="log_batching_knob">Chạy hàng loạt %1$d %2$s</string>
++    <string name="log_batching_knob_values">Chạy hàng loạt %1$d %2$s: %3$s</string>
++    <string name="log_cd_release_knob_batch">bỏ lượt hàng loạt %1$s</string>
++    <string name="log_total_runs">= %1$d lần chạy</string>
++    <!-- Remaining canvas dialogs, mask controls, and progress readouts. -->
++    <string name="canvas_delete_node_title">Xóa \"%1$s\"?</string>
++    <plurals name="canvas_delete_nodes_title">
++        <item quantity="other">Xóa %1$d nút?</item>
++    </plurals>
++    <string name="canvas_delete_node_body">Mọi dây nối vào hoặc ra khỏi nó cũng mất, và không hoàn tác được.</string>
++    <string name="canvas_delete_nodes_body">%1$s\n\nMọi dây nối vào hoặc ra khỏi chúng cũng mất, và không hoàn tác được.</string>
++    <string name="canvas_switch_title">Chuyển sang %1$s</string>
++    <string name="canvas_switch_family">%1$s thuộc %2$s, không phải %3$s. Sampler đổi họ, giữ mọi dây nối, và tạo ở %4$s.</string>
++    <string name="canvas_switch_prompt_on">Prompt trên “%1$s”</string>
++    <string name="canvas_switch_use_prompts">Dùng prompt của %1$s (khuyên dùng)</string>
++    <string name="canvas_switch_prompt_detail">%1$s:\n%2$s</string>
++    <string name="canvas_switch_no_negative">không có phủ định</string>
++    <string name="canvas_switch_keep_prompt">Giữ prompt hiện có</string>
++    <string name="canvas_switch_sampling_settings">Cài đặt lấy mẫu</string>
++    <string name="canvas_switch_use_settings">Dùng cài đặt của %1$s (khuyên dùng)</string>
++    <string name="canvas_switch_keep_settings">Giữ số bước, CFG và bộ lập lịch của tôi</string>
++    <string name="canvas_switch">Chuyển</string>
++    <string name="inspector_drop_original_title">Bỏ ảnh gốc?</string>
++    <string name="inspector_drop_original_body">Ảnh phóng to bên dưới được giữ và thành ảnh duy nhất trên nút này. Ảnh gốc không được lưu ở đâu trừ khi bạn đã giữ nó. Chạy sẽ tạo lại nó.</string>
++    <string name="inspector_batching_values">Chạy hàng loạt %1$d giá trị: %2$s</string>
++    <string name="cd_picture_being_masked">ảnh đang được tạo mặt nạ</string>
++    <string name="cd_choose_mask_slider">chọn thanh trượt điều chỉnh gì</string>
++    <string name="mask_pixels">%1$d px</string>
++    <string name="mask_enable_tap_select">Bật chạm để chọn</string>
++    <string name="flows_empty_saved">Chưa lưu gì. Dựng một luồng trên canvas, rồi bấm Lưu ở đó.</string>
++    <string name="results_mb_progress">%1$d / %2$d MB</string>
++    <string name="video_downloading_file">đang tải %1$s</string>
++    <!-- Data-backed labels shown by model tools and the node palette. -->
++    <string name="describe_promptgen_label">Mô tả (Florence-2 PromptGen)</string>
++    <string name="describe_wd_label">Thẻ (WD ViT v3)</string>
++    <string name="describe_vlm_label">Mô tả thông minh (Qwen3-VL 4B)</string>
++    <string name="models_installed_named">đã cài %1$s</string>
++    <string name="models_deleted_named">đã xóa %1$s</string>
++    <string name="upscaler_anime_label">Anime 4x</string>
++    <string name="upscaler_anime_about">RealESRGAN x4plus anime 6B: cho tranh minh họa và anime. Làm phẳng chất da và vải trên ảnh chụp.</string>
++    <string name="upscaler_realistic_label">Ảnh thật 4x</string>
++    <string name="upscaler_realistic_about">4x UltraSharp V2 Lite: cho ảnh chụp và ảnh tạo kiểu thật.</string>
++    <string name="palette_tab_common">Thường dùng</string>
++    <string name="palette_tab_generate">Tạo</string>
++    <string name="palette_tab_inpaint">Inpaint</string>
++    <string name="palette_node_image">Ảnh</string>
++    <string name="palette_node_inpaint">Inpaint</string>
++    <string name="palette_node_video">Video</string>
++    <string name="palette_node_segment_model">Model tách vùng</string>
++    <string name="palette_node_prompt">Prompt</string>
++    <string name="palette_node_output">Đầu ra</string>
++    <string name="palette_node_vae_decode">Vae_decode</string>
++    <string name="palette_node_clip_encode">Clip_encode</string>
++    <string name="palette_node_vae_encode">Vae_encode</string>
++    <string name="palette_node_mask">Mặt nạ</string>
++    <string name="palette_node_mask_crop">Mask_crop</string>
++    <string name="palette_node_paste">Dán</string>
++    <string name="palette_node_latent_blend">Latent_blend</string>
++    <string name="palette_node_upscale">Phóng to</string>
++    <string name="palette_node_first_frame">First_frame</string>
++    <string name="palette_about_inpaint">tô một vùng của ảnh và chỉ vẽ lại vùng đó</string>
++    <string name="palette_about_image">từ prompt, hoặc prompt và ảnh, ra một ảnh</string>
++    <string name="palette_about_video">từ prompt, hoặc prompt và ảnh, ra một clip 2 giây</string>
++    <string name="palette_about_segment_model">nối vào Inpaint, rồi chạm các vật thể trong trình sửa mặt nạ để chọn</string>
++    <string name="inspector_cd_node_image">ảnh của nút này</string>
++    <string name="batch_node_knob">"%1$s  %2$s"</string>
++    <string name="mask_download_parser">tải %1$s trong Model, Công cụ để tự tách vùng</string>
++    <string name="mask_no_picture_to_pick">chưa có ảnh để chọn. Chọn một ảnh ở nút ảnh</string>
++    <string name="mask_pick_failed">không chọn được: %1$s</string>
++    <string name="mask_target_not_found">không có %1$s trong ảnh này</string>
++    <string name="mask_target_clothes">Quần áo</string>
++    <string name="mask_target_face">Mặt</string>
++    <string name="mask_target_hair">Tóc</string>
++    <string name="mask_target_shoes">Giày</string>
++    <string name="mask_target_bag">Túi</string>
++    <string name="notification_downloads_channel">Tải về</string>
++    <string name="notification_progress">%1$s · %2$d%%</string>
++    <string name="notification_ready_to_use">sẵn sàng dùng</string>
++    <string name="notification_download_failed">tải thất bại</string>
++    <string name="notification_keeping_model">đang giữ model đã nạp trong bộ nhớ</string>
++    <string name="notification_model_loaded_channel">Đã nạp model</string>
++    <string name="notification_moving_models">đang chuyển model</string>
++    <string name="notification_downloading">đang duy trì việc tải</string>
++    <string name="run_reading_prompt">đang đọc prompt</string>
++    <string name="run_rendering">đang tạo</string>
++    <string name="run_nothing_masked">chưa có vùng mặt nạ. Tô một vùng rồi Chạy lại</string>
++    <string name="run_painted_picture_changed">ảnh bạn đã tô đã thay đổi. Tô lại, hoặc hoàn tác thay đổi ở phía trước</string>
++    <string name="run_download_tap_segmenter">nút \"%1$s\": mặt nạ này được chọn bằng chạm. Tải %2$s trong Model, Công cụ</string>
++    <string name="run_download_auto_segmenter">nút \"%1$s\": mặt nạ này được chọn theo tên. Tải %2$s trong Model, Công cụ</string>
++    <string name="run_finding_tapped_objects">đang tìm các vật thể bạn đã chạm</string>
++    <string name="run_finding_picked_objects">đang tìm thứ bạn đã chọn</string>
++    <string name="run_matte_needs_photo">nút \"%1$s\": nối một ảnh vào để xóa nền</string>
++    <string name="run_matte_done">đã xóa nền, %1$s</string>
++    <string name="run_subject_not_found">mặt nạ chủ thể được làm trên ảnh khác. Mở mặt nạ và tìm lại chủ thể</string>
++    <string name="run_nothing_found_tapped">không tìm thấy gì ở chỗ bạn chạm. Tô một vùng rồi Chạy lại</string>
++    <string name="run_named_objects_not_found">không tìm thấy %1$s trong ảnh này. Tô một vùng, hoặc chọn thứ khác trong trình sửa mặt nạ</string>
++    <string name="word_or">" hoặc "</string>
++    <string name="run_placing_objects">đang đặt các vật thể</string>
++    <string name="run_object_source_missing">không còn đọc được ảnh nguồn của một vật thể. Thêm lại nó trong trình sửa mặt nạ</string>
++    <string name="run_reimagining_picture">đang vẽ lại ảnh</string>
++    <string name="run_filling_padding">đang lấp phần đệm</string>
++    <string name="run_editing_marked_area">đang sửa vùng bạn đánh dấu</string>
++    <string name="run_repainting_marked_area">đang vẽ lại vùng bạn đánh dấu</string>
++    <string name="run_controlnet_picture_missing">không còn đọc được ảnh ControlNet. Chọn lại</string>
++    <string name="run_ip_adapter_picture_missing">không còn đọc được ảnh IP-Adapter. Chọn lại</string>
++    <string name="run_skip_controlnet">nút ảnh ControlNet \"%1$s\" đang trống. Tạo mà không có ControlNet</string>
++    <string name="run_skip_ipadapter">nút ảnh IP-Adapter \"%1$s\" đang trống. Tạo mà không có IP-Adapter</string>
++    <string name="run_skip_reference">nút ảnh tham chiếu \"%1$s\" đang trống. Tạo mà không có tham chiếu</string>
++    <string name="run_skip_image">nút ảnh \"%1$s\" đang trống. Tạo chỉ từ prompt (chữ thành ảnh)</string>
++    <string name="run_rendering_from_reference">đang tạo từ ảnh tham chiếu của bạn</string>
++    <string name="run_reimagining_with_reference">đang vẽ lại ảnh với ảnh tham chiếu của bạn</string>
++    <string name="run_not_upscaled_too_large">Chưa phóng to: %1$dx%2$d sẽ vượt %3$d px ngay cả ở 2x</string>
++    <string name="run_upscaled_smaller">Đã phóng to %1$dx, không phải %2$dx. %2$dx sẽ vượt %3$d px</string>
++    <string name="api_title">API</string>
++    <string name="api_note">Cho thiết bị khác trong Wi-Fi hoặc tailnet của bạn chạy các luồng: một script, app máy tính, một agent AI. Mọi lệnh gọi trừ /info đều cần token bên dưới.</string>
++    <string name="api_switch">Lắng nghe trên mạng nội bộ</string>
++    <string name="api_switch_hint">Cổng %1$d. Mặc định tắt; có thông báo hiện khi đang lắng nghe.</string>
++    <string name="api_token_label">Token (gửi dạng Authorization: Bearer …)</string>
++    <string name="api_copy">Sao chép token</string>
++    <string name="api_cors">Cho phép trang web trong trình duyệt</string>
++    <string name="api_cors_hint">Trang web trong trình duyệt có thể gọi API. Mọi lệnh gọi vẫn cần token</string>
++    <string name="api_regenerate">Token mới</string>
++    <string name="api_no_network">Hiện không có địa chỉ Wi-Fi hoặc tailnet</string>
++    <string name="api_channel">API nội bộ</string>
++    <string name="api_listening_title">API Nightmare đang lắng nghe</string>
++    <string name="api_stop">Dừng</string>
++    <string name="api_busy_rendering">API hoặc agent đang tạo ảnh. Chạy lại khi nó xong</string>
++    <string name="agent_title">Trò chuyện</string>
++    <string name="agent_note">Agent là một model AI, bạn tự dùng khóa API của mình. Nó đọc những gì đã cài, chọn luồng, viết prompt và chạy ở đây. Tin nhắn của bạn và câu trả lời từ công cụ của nó được gửi tới nhà cung cấp bạn chọn; ảnh ở lại trên máy trừ khi nó xin xem một ảnh. Bản thân Nightmare không bao giờ gửi gì đi đâu.</string>
++    <string name="agent_provider">Nhà cung cấp</string>
++    <string name="agent_base_url">Địa chỉ (tương thích OpenAI, kết thúc bằng /v1)</string>
++    <string name="agent_openrouter_credits">OpenRouter: khóa này đã hết credit cho model này. Nạp thêm tại openrouter.ai/settings/credits, hoặc chọn model miễn phí (tên kết thúc bằng :free).</string>
++    <string name="agent_not_ready">Trò chuyện chưa được thiết lập: thêm khóa API và model trong ⚙ (Thiết lập trò chuyện).</string>
++    <string name="agent_key">Khóa API</string>
++    <string name="agent_key_saved">đã lưu. Để trống để giữ nguyên</string>
++    <string name="agent_get_key">Lấy khóa từ %1$s</string>
++    <string name="agent_model">Model</string>
++    <string name="agent_setup">Thiết lập trò chuyện</string>
++    <string name="agent_input_hint">Yêu cầu một bức ảnh…</string>
++    <string name="agent_send">Gửi</string>
++    <string name="agent_stop">Dừng</string>
++    <string name="agent_model_search">Gõ để tìm model của nhà cung cấp</string>
++    <string name="agent_models_loading">Đang tải danh sách model của nhà cung cấp…</string>
++    <string name="agent_models_none">Không có model nào khớp. Tên bạn gõ sẽ được dùng nguyên như vậy</string>
++    <string name="view_nodes">Mặc định</string>
++    <string name="view_graph">Nâng cao</string>
++    <string name="view_ask_title">Bạn muốn làm việc theo cách nào?</string>
++    <string name="view_ask_body">Mặc định hiện từng bước một: prompt, rồi cài đặt ảnh, rồi kết quả. Đây là cách dễ bắt đầu. Nâng cao hiện cả luồng thành các khối nối với nhau, để tự dựng luồng riêng. Bạn đổi được ở phía trên bất cứ lúc nào, và đổi trong Cài đặt.</string>
++    <string name="view_ask_nodes">Mặc định (đơn giản)</string>
++    <string name="view_ask_graph">Nâng cao (cả luồng)</string>
++    <string name="views_title">Chế độ xem</string>
++    <string name="views_open_nodes">Mở ở Mặc định</string>
++    <string name="views_open_graph">Mở ở Nâng cao</string>
++    <string name="views_nodes_vertical">Chế độ Mặc định từ trên xuống</string>
++    <string name="views_nodes_vertical_hint">Các bước xếp chồng từ trên xuống, thay vì vuốt qua lại</string>
++    <string name="views_hide_chat">Ẩn chế độ trò chuyện</string>
++    <string name="views_hide_chat_hint">Nút chế độ xem chỉ có Mặc định và Nâng cao</string>
++    <string name="views_keep_edits">Giữ thay đổi của từng luồng</string>
++    <string name="views_keep_edits_hint">Mở model hoặc luồng khác vẫn giữ các thay đổi bạn đã làm ở cái vừa rời, và chúng quay lại khi bạn mở lại. Tắt: mỗi lần mở là mới. Luồng đã lưu luôn mở như lúc bạn lưu.</string>
++    <string name="agent_clear_chat">Xóa cuộc trò chuyện</string>
++    <string name="agent_attach">Đính kèm ảnh</string>
++    <string name="agent_detach">Gỡ ảnh</string>
++    <string name="agent_profiles">Thiết lập đã lưu</string>
++    <string name="agent_profile_delete">Quên %1$s</string>
++    <string name="agent_profile_name">Lưu thành thiết lập tên… (không bắt buộc)</string>
++    <string name="agent_instructions">Hướng dẫn của bạn (không bắt buộc)</string>
++    <string name="agent_instructions_hint">ví dụ: luôn chân thực như ảnh chụp; trả lời bằng tiếng Việt</string>
++    <string name="shell_unsaved">Chưa lưu</string>
++    <string name="copy">Sao chép</string>
++    <string name="agent_tools_failed">%1$d công cụ · %2$d lỗi</string>
++    <plurals name="agent_tools_done">
++        <item quantity="other">Đã xong %d công cụ</item>
++    </plurals>
++    <string name="inspector_seed_label">seed</string>
++    <string name="inspector_seed_random_short">ngẫu nhiên</string>
++    <string name="results_meta_seed">seed %1$s</string>
++    <string name="language_title">Ngôn ngữ</string>
++    <string name="language_system">Giống điện thoại</string>
++    <string name="theme_title">Giao diện</string>
++    <string name="views_note">App mở ở chế độ nào, và chế độ Mặc định xếp các bước ra sao.</string>
++    <string name="api_reveal">Hiện</string>
++    <string name="api_hide">Ẩn</string>
++    <string name="api_rotate_title">Tạo token mới?</string>
++    <string name="api_rotate_body">Mọi script hoặc app dùng token cũ sẽ ngừng hoạt động cho tới khi bạn đưa token mới.</string>
++    <plurals name="agent_new_messages">
++        <item quantity="other">%d tin nhắn mới</item>
++    </plurals>
++    <string name="shell_menu">Menu</string>
++    <string name="views_info_cd">Ba chế độ xem là gì</string>
++    <string name="current_model">Model hiện tại</string>
++    <string name="views_next_cd">Chế độ xem tiếp</string>
++    <string name="views_choose_cd">Chọn chế độ xem</string>
++    <string name="views_info_title">Ba cách xem một luồng</string>
++    <string name="views_info_chat">Yêu cầu ảnh bằng lời. Một model AI dùng khóa của bạn sẽ dựng luồng, chạy nó và hiện kết quả ở đây. Bật hoặc tắt trong Cài đặt.</string>
++    <string name="views_info_default">Từng bước một: prompt, rồi cài đặt ảnh, rồi kết quả. Cách dễ bắt đầu.</string>
++    <string name="views_info_advanced">Cả luồng thành các khối nối với nhau. Thêm nút, nối dây và dựng luồng riêng.</string>
++    <string name="views_info_note">Cả ba đều hiện cùng một luồng. Đổi bất cứ lúc nào; nút Chạy dùng được ở mọi chế độ.</string>
++    <string name="drawer_current_flow">Luồng hiện tại</string>
++    <string name="drawer_model">Model</string>
++    <string name="drawer_save_flow">Lưu luồng</string>
++    <string name="drawer_about">Thiết bị</string>
++    <string name="load_idle">Đang nghỉ</string>
++    <string name="load_loading">Đang nạp</string>
++    <string name="load_loaded">Đã nạp</string>
++    <string name="shell_ram">RAM trống %1$s / %2$s GB</string>
++    <string name="shell_ram_temp">RAM trống %1$s / %2$s GB · %3$s°C</string>
++    <string name="drawer_unsaved_flow">luồng chưa lưu</string>
++    <string name="device_npu_too_new">⚠ %1$s có NPU mới hơn mức runtime NPU của app biết (chỉ tới %2$s), nên chưa model NPU nào chạy được trên nó. Kể cả model cũ. Cần runtime mới từ Qualcomm. Vui lòng báo tên chip.</string>
++    <string name="draw_title">Vẽ</string>
++    <string name="draw_undo">Hoàn tác</string>
++    <string name="draw_redo">Làm lại</string>
++    <string name="draw_clear">Xóa hình vẽ</string>
++    <string name="draw_brush">Cọ</string>
++    <string name="draw_eraser">Tẩy</string>
++    <string name="draw_hue">Sắc màu</string>
++    <string name="draw_size">Cỡ</string>
++    <string name="draw_opacity">Độ đậm</string>
++    <string name="draw_softness">Độ mềm</string>
++    <string name="draw_note_inpaint">Tô bên trong mặt nạ thứ nên có ở đó, theo màu và hình dáng sơ bộ: phần vẽ lại sẽ bám theo. Nó tô lên nút ảnh, nên ảnh thành ảnh cũng thấy.</string>
++    <string name="draw_note">Tô lên ảnh rồi chạy: ảnh thành ảnh sẽ bám theo màu và hình bạn vẽ. Ảnh gốc được giữ; hình vẽ là một lớp đè lên.</string>
++    <string name="draw_done">Xong</string>
++    <string name="draw_on_picture">Vẽ</string>
++    <string name="draw_blank">Trang trắng</string>
++    <string name="swap_flow">Đổi luồng</string>
++    <string name="swap_flow_note">Mở luồng khác cho model này. Prompt, seed, kích thước, LoRA và ảnh được mang theo.</string>
++    <string name="swap_flow_current">đang mở</string>
++    <string name="remove_input">Gỡ đầu vào</string>
++    <string name="remove_input_title">Quay lại chữ thành ảnh?</string>
++    <string name="remove_input_body">Ảnh và mặt nạ của nó sẽ bị gỡ, và luồng thành chữ thành ảnh. Prompt và cài đặt vẫn giữ.</string>
++    <string name="draw_blank_sub">Bắt đầu với khung trống</string>
++    <string name="pick_add_image">Thêm ảnh</string>
++    <string name="pick_add_image_sub">Chọn từ tệp</string>
++    <string name="pick_photos_title">Chọn từ ảnh</string>
++    <string name="pick_photos_sub">Chọn từ thư viện ảnh</string>
++    <string name="pick_files_title">Chọn từ tệp</string>
++    <string name="pick_files_sub">Chọn từ bộ nhớ máy</string>
++    <string name="pick_add">Thêm</string>
++    <string name="draw_pick">Lấy màu</string>
++    <string name="draw_more_colors">Thêm màu</string>
++    <string name="draw_choose_color">Chọn một màu</string>
++    <string name="draw_use_color">Dùng</string>
++    <string name="controlnet_build_8gen1">Bản build 8 Gen 1</string>
++    <string name="controlnet_build_older">Bản build chip cũ</string>
++    <string name="draw_clear_drawing">Xóa hình vẽ</string>
++    <string name="mb_local_dream">Local Dream</string>
++    <string name="mb_kept_by_local_dream">do Local Dream giữ, hãy xóa ở đó</string>
++    <string name="ld_delete_refused">%1$s nằm trong thư mục của Local Dream (Download/LocalDream). Nightmare dùng nó ở đó và không bao giờ xóa. Hãy xóa trong Local Dream.</string>
++    <string name="ld_folder_note">Model trong thư mục của Local Dream (Download/LocalDream, Local Dream 3.0 alpha.5 trở lên) được dùng tại chỗ, không phải tải lần hai. Nightmare không bao giờ sửa hay xóa chúng.</string>
++    <string name="lora_base_all">Tất cả</string>
++    <string name="lora_search_installed">Tìm LoRA của bạn</string>
++    <string name="lora_cd_favourite">Đánh dấu yêu thích %1$s</string>
++    <string name="lora_cd_unfavourite">Bỏ %1$s khỏi yêu thích</string>
++    <string name="lora_sort_name">Tên</string>
++    <string name="lora_sort_newest">Mới nhất</string>
++    <string name="lora_sort_used">Dùng nhiều nhất</string>
++    <string name="lora_sort_size">Kích thước</string>
++    <string name="ultrafix_title">UltraFix</string>
++    <string name="ultrafix_about">Vẽ lại chi tiết nhỏ của ảnh đã phóng to, từng ô một, giữ nguyên bố cục. UltraFix của Local Dream.</string>
++    <string name="ultrafix_steps">Số bước: %1$d</string>
++    <string name="ultrafix_denoise_steps">Số bước denoise: %1$d</string>
++    <string name="ultrafix_quality">Denoise với “masterpiece, best quality, 4k resolution”. Tắt: dùng prompt của chính ảnh.</string>
++    <string name="ultrafix_restore">Khôi phục mặc định</string>
++    <string name="ultrafix_note">Dùng model của ảnh nếu đó là model SD 1.5 hoặc SDXL có ở đây, nếu không thì dùng model đang chọn; CFG và bộ lập lịch theo model. Ảnh lớn hơn mất lâu hơn. Mỗi ô chạy đủ mọi bước.</string>
++    <string name="ultrafix_open">UltraFix…</string>
++    <string name="ultrafix_section">Hoặc sửa chi tiết ở kích thước này</string>
++    <string name="ultrafix_needs">Cạnh ngắn cần ít nhất 512 px. Phóng to trước.</string>
++    <string name="ultrafix_no_model">UltraFix cần model SD 1.5 hoặc SDXL (không phải loại inpaint). Chọn một cái trong Model.</string>
++    <string name="ultrafix_too_small">Phóng to trước: UltraFix cần cạnh ngắn ít nhất %1$d px với model này.</string>
++    <string name="ultrafix_started">UltraFix với %1$s…</string>
++    <string name="ultrafix_failed">UltraFix thất bại. %1$s</string>
++    <string name="ultrafix_kept">UltraFix xong. Đã giữ trong Kết quả</string>
++    <string name="upscale_none_fits">Quá lớn để phóng to thêm.</string>
++    <string name="agent_downloading_lora">Đang tải một LoRA cho cuộc trò chuyện</string>
++    <string name="hint_hires_fix">Sau khi tạo: phóng to ×2 bằng bộ phóng to của bạn, rồi vẽ lại chi tiết bằng UltraFix (Số bước và Số bước denoise lấy từ Kết quả → Phóng to → UltraFix). Chậm hơn. Mỗi ô chạy đủ mọi bước.</string>
++    <string name="hint_enlarge">Sau khi tạo: phóng to ×2 bằng bộ phóng to của bạn, không vẽ lại gì. Nối kết quả vào inpaint để sửa mặt ở cỡ lớn hơn.</string>
++    <string name="run_hires_no_upscaler">Đã bỏ qua Hires fix: chưa cài bộ phóng to. Tải một cái trong Model</string>
++    <string name="run_hires_too_large">Đã bỏ qua Hires fix: %1$dx%2$d quá lớn để nhân đôi</string>
++    <string name="run_hires_no_square">Đã bỏ qua Hires fix: không nạp được model ở %1$dx%2$d cho việc này</string>
++    <string name="run_hires_upscaling">hires fix: đang phóng to ×2</string>
++    <string name="run_enlarging">đang phóng to ×2</string>
++    <string name="run_enlarge_no_upscaler">Chưa phóng to: chưa cài bộ phóng to. Tải một cái trong Model</string>
++    <string name="run_enlarge_too_large">Chưa phóng to: %1$dx%2$d quá lớn để nhân đôi</string>
++    <string name="run_hires_redrawing">hires fix: đang vẽ lại chi tiết ở %1$dx%2$d</string>
++    <string name="settings_appearance">Giao diện</string>
++    <string name="settings_prompts">Prompt</string>
++    <string name="settings_models">Model</string>
++    <string name="settings_results">Kết quả</string>
++    <string name="share_title">Chia sẻ</string>
++    <string name="share_note">Những gì đi kèm ảnh bạn chia sẻ.</string>
++    <string name="prompt_expand">Sửa toàn màn hình</string>
++    <string name="prompt_expand_done">Xong</string>
++    <string name="cutout_save">Lưu phần cắt</string>
++    <string name="cutout_saved">Đã lưu vào thư viện với nền trong suốt</string>
++    <string name="cutout_empty">Chưa chọn gì</string>
++    <string name="settings_performance">Hiệu năng</string>
++    <string name="settings_advanced">Nâng cao</string>
++    <string name="tag_autocomplete">Gợi ý thẻ tự động</string>
++    <string name="tag_autocomplete_hint">Gợi ý thẻ dưới ô prompt khi bạn gõ</string>
++    <string name="tag_dictionary">Từ điển thẻ</string>
++    <string name="tag_dictionary_none">Chưa cài. Tải danh sách thẻ Danbooru (3,4 MB), hoặc nhập tệp CSV dạng tag,category,count,aliases.</string>
++    <string name="tag_dictionary_status">%1$s · %2$d thẻ</string>
++    <string name="tag_translation">Từ điển dịch (không bắt buộc)</string>
++    <string name="tag_translation_none">Chưa nhập. Tệp CSV dạng tag,translation giúp bạn tìm thẻ bằng cách gõ ngôn ngữ của mình.</string>
++    <string name="tag_translation_status">%1$s · %2$d mục</string>
++    <string name="tag_import">Nhập CSV</string>
++    <string name="tag_replace">Thay</string>
++    <string name="tag_delete_body">Gợi ý từ nó sẽ dừng cho tới khi bạn cài lại một cái.</string>
++    <string name="cd_open_log">Hiện nhật ký</string>
++    <string name="cd_fold_log">Thu gọn nhật ký</string>
++    <string name="cd_open_bar">Hiện cả thanh</string>
++    <string name="cd_fold_bar">Thu gọn thanh</string>
++    <string name="wan_fun_about">Chuyển động theo mẫu: ảnh của bạn chuyển động giống một video bạn chọn (theo tư thế). Dùng bộ mã hóa chữ và bộ giải mã của Wan 2.2 Turbo nếu đã cài Turbo (khoảng 3,7 GB, nếu không là 7,3 GB).</string>
++    <string name="video_model">Model</string>
++    <string name="video_model_wan">Wan 2.2 Turbo</string>
++    <string name="video_model_neodragon">Neodragon</string>
++    <string name="video_model_wan14">Wan 2.2 14B</string>
++    <string name="video_model_nsfw13">NSFW Wan 1.3B</string>
++    <string name="hint_video_model">Wan 2.2 Turbo đẹp hơn nhiều và mất vài phút; Wan 2.2 14B (Ảnh thành video) đẹp nhất và chậm nhất; NSFW Wan 1.3B (Chữ thành video) là model cộng đồng cho nội dung người lớn; MiniMax H3 tạo clip kèm âm thanh, giọng nói và nhạc, ở Chữ thành video hoặc Ảnh thành video; Neodragon nhanh nhất, 2 giây trong khoảng 30 giây</string>
++    <string name="flow_motion_name">Chuyển động theo mẫu</string>
++    <string name="flow_motion_about">Ảnh của bạn chuyển động giống một video bạn chọn: theo tư thế, từng khung hình, bằng Wan 2.2 Fun Control.</string>
++    <string name="video_in_none">Chưa chọn video</string>
++    <string name="video_in_first">Khung đầu</string>
++    <string name="video_in_last">Khung cuối</string>
++    <string name="video_in_length">%1$.1f giây</string>
++    <string name="video_in_choose">Chọn một video</string>
++    <string name="video_in_clear">Gỡ video</string>
++    <string name="hint_motion_mode">Video thành chuyển động thế nào: Tư thế đọc cả cơ thể, tay và mặt (DWPose), Nguyên bản dùng video tư thế hoặc độ sâu bạn đã có</string>
++    <string name="wan_motion_pose">Tư thế</string>
++    <string name="wan_motion_as_is">Nguyên bản</string>
++    <string name="inspector_cd_choice_info">Mỗi %1$s làm gì</string>
++    <string name="motion_info_title">Dùng chế độ nào</string>
++    <string name="motion_info_pose">Cho video thật của một người: nhảy, đi, vẫy tay. Cơ thể, tay và mặt được đọc từ mọi khung hình và ảnh của bạn bắt chước theo.</string>
++    <string name="motion_info_as_is">Cho video vốn đã là video điều khiển: khung xương tư thế hoặc bản đồ độ sâu làm bằng app khác. Các khung hình được đưa vào nguyên vẹn. Video bình thường ở đây sẽ không cho kết quả tốt.</string>
++    <string name="motion_info_note">Tư thế cần Bộ dò tư thế và Tư thế toàn thân (Model, Công cụ).</string>
++    <string name="driving_tab">Video</string>
++    <string name="driving_none">Nối một nút Video vào \"control\" và chọn một video: chuyển động của nó là thứ ảnh của bạn sẽ làm.</string>
++    <string name="driving_reading">Đang đọc video…</string>
++    <string name="driving_unreadable">Máy này không đọc được video đó. Chọn video khác trong nút Video.</string>
++    <string name="driving_window">Đoạn video</string>
++    <string name="driving_window_value">%1$.1f giây đến %2$.1f giây: clip %3$.1f giây, %4$d khung hình</string>
++    <string name="driving_window_hint">Kéo một trong hai đầu. Đoạn bạn chọn là độ dài clip, tối đa 30 giây.</string>
++    <string name="driving_crop_note">Khung được vẽ trên khung hình đầu của đoạn đó và cắt mọi khung hình y như vậy, theo tỉ lệ của clip.</string>
++    <string name="driving_follow_note">Đang bật Bám theo người: vùng cắt di chuyển theo người ở mọi khung hình, nên khung này không được dùng. Tắt nó trong cài đặt của nút để tự cắt bằng tay.</string>
++    <string name="driving_parts">Làm thành %1$d phần, mỗi phần bắt đầu ở chỗ phần trước kết thúc.</string>
++    <string name="lora_model_family">Model</string>
++    <string name="lora_folder">Thư mục</string>
++    <string name="lora_folder_none">Không có</string>
++    <string name="lora_folder_new">Thư mục mới</string>
++    <string name="lora_folder_name_hint">Tên thư mục</string>
++    <string name="lora_folder_add">Thêm</string>
++    <string name="lora_weight_title">Trọng số LoRA</string>
++    <string name="lora_weight_set">Đặt</string>
++    <string name="lora_weight_range">Từ %1$s đến %2$s. Trọng số âm chỉ dùng được trên model DiT.</string>
++    <string name="lora_weight_range_negative">Từ %1$s đến %2$s. Dưới 0 thì đẩy ra xa những gì LoRA đã học.</string>
++    <string name="lora_folder_count">%1$s (%2$d)</string>
++    <string name="lora_cd_folder">Mở hoặc đóng thư mục %1$s</string>
++    <string name="lora_base_auto">Tự động (%1$s)</string>
++    <string name="output_clip_no_upscale">Không phóng to được clip: đầu ra này được nối với video</string>
++    <string name="results_cd_open_preview">Hiện bản xem trước lớn</string>
++    <string name="results_cd_fold_preview">Thu gọn bản xem trước lớn</string>
++    <string name="cn_about_sdxl_v75">ControlNet cho các model SDXL Swap. Chỉ bản chuyển đổi có tích ControlNet mới dùng được. ⚠ Trên 8 Gen 3 nó có thể không vừa cạnh model SDXL: NPU cần thêm một vùng nhớ cho nó, và một máy 8 Gen 3 đã từ chối. LoRA và IP-Adapter không bị ảnh hưởng.</string>
++    <string name="import_title">Nhập một model</string>
++    <string name="import_add_cd">Nhập một model</string>
++    <string name="import_body">Chọn một tệp và app sẽ tự nhận ra nó là gì.</string>
++    <string name="import_kind_file">Tệp checkpoint (.safetensors hoặc .gguf) từ CivitAI hoặc Hugging Face: Anima, FLUX.2, FLUX.3, Z-Image, Qwen Image, Krea 2, MOSS-Image hoặc Fibo 2.0. Dùng nguyên như vậy, không cần chuyển đổi.</string>
++    <string name="import_kind_zip">Tệp zip đã chuyển đổi: SD 1.5, SDXL hoặc Anima, chuyển cho NPU trên máy tính hoặc bằng npuforge.</string>
++    <string name="import_kind_upscaler">Bộ phóng to: ESRGAN dạng .pth hoặc .safetensors, hoặc tệp .bin đã chuyển cho NPU.</string>
++    <string name="import_choose_file">Chọn một tệp</string>
++    <string name="import_other_upscaler">Đó là bộ phóng to loại app không chạy được (DAT, SwinIR và tương tự). App chạy bộ phóng to ESRGAN, dạng .pth hoặc .safetensors.</string>
++    <string name="flow_no_npu_route">%1$s không có NPU Snapdragon. Luồng này chạy bằng model SDXL MNN hoặc SD 1.5 CPU đã nhập.</string>
++    <string name="import_family_title">Đây là model nào?</string>
++    <string name="import_family_body">Tệp không cho biết nó làm cho model nào. Chọn model gốc của nó trên CivitAI hoặc Hugging Face.</string>
++    <string name="import_is_lora">Tệp đó là LoRA, không phải model. Thêm nó từ mục LoRA của sampler, hoặc trong Cài đặt, LoRA.</string>
++    <string name="import_is_embedding">Tệp đó là embedding, không phải model. Thêm nó trong Cài đặt, Embedding.</string>
++    <string name="import_needs_converting">Có vẻ đó là %1$s. Loại này cần chuyển đổi cho NPU trước (npuforge), rồi nhập tệp zip nó tạo ra.</string>
++    <string name="import_unknown">Không nhận ra tệp đó là gì. App nhập tệp zip đã chuyển đổi, checkpoint .safetensors hoặc .gguf, hoặc bộ phóng to (.pth, .safetensors hoặc .bin).</string>
++    <string name="models_section_anima_dit">Trên engine DiT: mọi tệp Anima từ CivitAI</string>
++    <string name="models_section_anima_qnn">Đã chuyển cho NPU (zip)</string>
++    <string name="sampler_schedule">Lịch nhiễu</string>
++    <string name="hint_schedule">các bước nhiễu được giãn cách thế nào. Karras và Exponential là loại nhiều checkpoint SDXL và turbo khuyên dùng</string>
++    <string name="schedule_normal">Normal</string>
++    <string name="schedule_karras">Karras</string>
++    <string name="schedule_exponential">Exponential</string>
++    <string name="schedule_sgm_uniform">SGM Uniform</string>
++    <string name="schedule_bong_tangent">Bong Tangent</string>
++    <string name="schedule_simple">Simple</string>
++    <string name="schedule_beta">Beta</string>
++    <string name="schedule_linear_quadratic">Linear Quadratic</string>
++    <string name="schedule_beta57">Beta57</string>
++    <string name="schedule_radiance_shift">Radiance Shift</string>
++    <string name="schedule_unavailable">LCM dùng lịch nhiễu riêng</string>
++    <string name="schedule_unavailable_spectral">Euler Spectral dùng lịch nhiễu riêng của model</string>
++    <string name="drawer_support">Ủng hộ</string>
++    <string name="support_coffee">Mời tôi một ly cà phê</string>
++    <string name="viewer_hide_buttons">ẩn các nút</string>
++    <string name="viewer_show_buttons">hiện các nút</string>
++    <string name="support_afdian">Afdian (爱发电), cho người ủng hộ ở Trung Quốc</string>
++    <string name="support_title">Ủng hộ Nightmare</string>
++    <string name="support_body">Nightmare miễn phí, và tôi tự phát triển một mình. Một khoản ủng hộ thật sự giúp tôi giữ tốc độ phát triển nhanh. Cảm ơn bạn!</string>
++    <string name="support_more">Các dự án khác của tôi</string>
++    <string name="support_npuforge">Chuyển checkpoint SD 1.5 hoặc SDXL cho NPU ngay trên điện thoại, không cần máy tính.</string>
++    <string name="support_facefusion">Hoán đổi khuôn mặt offline trên NPU, GPU hoặc CPU của điện thoại.</string>
++    <string name="knob_lp_eyebrow_direction">Lông mày</string>
++    <string name="knob_lp_eye_gaze_horizontal">Nhìn trái / phải</string>
++    <string name="knob_lp_eye_gaze_vertical">Nhìn lên / xuống</string>
++    <string name="knob_lp_eye_open_ratio">Độ mở mắt</string>
++    <string name="knob_lp_lip_open_ratio">Độ mở môi</string>
++    <string name="knob_lp_mouth_grim">Nhăn mặt</string>
++    <string name="knob_lp_mouth_pout">Bĩu môi</string>
++    <string name="knob_lp_mouth_purse">Mím môi</string>
++    <string name="knob_lp_mouth_smile">Cười</string>
++    <string name="knob_lp_mouth_position_horizontal">Miệng trái / phải</string>
++    <string name="knob_lp_mouth_position_vertical">Miệng lên / xuống</string>
++    <string name="knob_lp_head_pitch">Gật đầu</string>
++    <string name="knob_lp_head_yaw">Quay đầu</string>
++    <string name="knob_lp_head_roll">Nghiêng đầu</string>
++    <string name="knob_lp_largest_only">Chỉ khuôn mặt lớn nhất</string>
++    <string name="liveportrait_about">Làm khuôn mặt trong ảnh chuyển động: cười, mắt, hướng nhìn, miệng và quay đầu. Dùng cho nút Chỉnh khuôn mặt, Chỉnh mặt trong Kết quả và Làm chân dung chuyển động (LivePortrait của Kuaishou, MIT).</string>
++    <string name="models_delete_liveportrait_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB. Chỉnh khuôn mặt sẽ hỏi lại nó ở lần Chạy tới.</string>
++    <string name="face_edit_open">Chỉnh mặt</string>
++    <string name="face_edit_title">Chỉnh mặt</string>
++    <string name="face_edit_hold_hint">Nhấn giữ ảnh để xem bản gốc.</string>
++    <string name="face_edit_not_installed">Tải Trình chỉnh mặt (LivePortrait) trong Model, Khuôn mặt để xem trước. Chạy cũng sẽ hỏi nó.</string>
++    <string name="face_edit_no_picture">Chọn hoặc tạo ảnh trước, rồi chỉnh khuôn mặt ở đây với xem trước trực tiếp.</string>
++    <string name="face_edit_no_face">Không tìm thấy khuôn mặt nào trong ảnh này.</string>
++    <string name="face_edit_done">Xong</string>
++    <string name="face_edit_nothing_changed">Chưa thay đổi gì. Chạm vào ảnh để chỉnh khuôn mặt.</string>
++    <string name="animate_driver_title">Video dẫn động</string>
++    <string name="animate_driver_none">Nối một nút Video vào \"driver\" và chọn một video có khuôn mặt: chân dung sẽ chuyển động theo nó.</string>
++    <string name="face_edit_group_eyes">Mắt</string>
++    <string name="face_edit_group_mouth">Miệng</string>
++    <string name="face_edit_group_head">Đầu</string>
++    <string name="face_edit_not_clip">Chỉnh mặt chỉ dùng cho ảnh, không cho clip.</string>
++    <string name="face_edit_loading">Ảnh vẫn đang tải. Thử lại sau giây lát.</string>
++    <string name="face_edit_working">Đang chỉnh khuôn mặt…</string>
++    <string name="face_edit_kept">Đã giữ khuôn mặt đã chỉnh trong Kết quả.</string>
++    <string name="face_edit_failed">Chỉnh mặt thất bại. %1$s</string>
++    <string name="palette_node_face_edit">Chỉnh khuôn mặt</string>
++    <string name="palette_about_face_edit">cười, mắt, hướng nhìn, miệng và quay đầu trên khuôn mặt trong ảnh (LivePortrait)</string>
++    <string name="references_title">Ảnh tham chiếu</string>
++    <string name="references_hint">Các ảnh mà phần sửa đọc nhưng không vẽ lại. Ảnh ở trên là image 1; ghi image 2, 3 hoặc 4 trong prompt để dùng một ảnh.</string>
++    <string name="references_full">Tối đa %1$d ảnh tất cả, tính cả ảnh gốc.</string>
++    <string name="references_add">Thêm ảnh tham chiếu</string>
++    <string name="references_remove">Gỡ image %1$d</string>
++    <string name="references_no_room">Còn trống khoảng %1$d MB. Thêm một ảnh tham chiếu ở %2$s có thể hết bộ nhớ: giảm kích thước hoặc đóng app khác.</string>
++    <string name="flow_animate_name">Làm chân dung chuyển động</string>
++    <string name="flow_animate_about">Ảnh một khuôn mặt chuyển động giống khuôn mặt trong video bạn chọn. Không cần checkpoint.</string>
++    <string name="palette_node_animate">Chân dung chuyển động</string>
++    <string name="palette_about_animate">ảnh một khuôn mặt chuyển động giống khuôn mặt trong video bạn chọn (LivePortrait)</string>
++    <!-- review fixes (2026-10-22): canvas, inspector, ui -->
++    <string name="inspector_sweep_count">Số lượng: %1$d</string>
++    <string name="inspector_sweep_seeds">%1$d lần chạy, mỗi lần một seed ngẫu nhiên mới</string>
++    <string name="inspector_sweep_prompts_note">Mỗi dòng một prompt, tối đa %1$d. Mỗi ảnh lấy prompt tiếp theo; mọi thứ khác trên nút giữ nguyên.</string>
++    <string name="inspector_sweep_prompts">%1$d lần chạy, mỗi prompt một lần</string>
++    <string name="output_auto_upscale_on">đầu ra này đã phóng to mọi lần tạo. Bỏ tích tự phóng to để chọn</string>
++    <string name="inspector_sweep_this">quét tham số này</string>
++    <string name="inspector_sweeping">đang quét %1$s</string>
++    <string name="agent_clear_chat_title">Xóa cuộc trò chuyện này?</string>
++    <string name="agent_clear_chat_body">Cuộc trò chuyện và các ảnh đính kèm sẽ bị xóa. Thiết lập của bạn vẫn giữ.</string>
++    <string name="agent_profile_delete_title">Xóa thiết lập %1$s?</string>
++    <string name="agent_profile_delete_body">Khóa API đã lưu của nó cũng bị xóa theo. Thiết lập đang dùng giữ nguyên.</string>
++    <string name="clip_unreadable">không phát được clip này</string>
++    <string name="cd_kept_picture">ảnh đã giữ</string>
++    <string name="flow_this_chip">chip này</string>
++    <string name="flows_section_advanced">Nâng cao</string>
++    <string name="flows_section_pictures">Ảnh</string>
++    <string name="flows_section_faces">Khuôn mặt</string>
++    <string name="flows_section_edit">Chỉnh sửa</string>
++    <string name="flows_section_video">Video</string>
++    <string name="search_clear">Xóa nội dung tìm</string>
++    <string name="mb_moss_speed">Tăng tốc 8 bước</string>
++    <string name="mb_badge_8steps">8 bước</string>
++    <string name="picture_cd_save_frame">Lưu khung hình này vào thư viện</string>
++    <string name="clip_frame_saved">Đã lưu khung hình vào thư viện</string>
++    <string name="clip_frame_failed">Không lưu được khung hình này</string>
++    <string name="theme_black">Đen (AMOLED)</string>
++    <string name="theme_black_note">Tối với nền đen tuyền: tiết kiệm pin trên màn hình OLED</string>
++    <string name="accent_title">Màu nhấn</string>
++    <string name="accent_note">Nút, phần làm nổi bật và nút đang chọn. Màu của nút và model giữ nguyên.</string>
++    <string name="accent_violet">Tím</string>
++    <string name="accent_wallpaper">Theo hình nền</string>
++    <string name="accent_blue">Xanh dương</string>
++    <string name="accent_teal">Xanh mòng két</string>
++    <string name="accent_orange">Cam</string>
++    <string name="accent_pink">Hồng</string>
++    <string name="compare_handle_cd">So với ảnh đầu vào: kéo sang trái để hiện nó</string>
++    <string name="compare_handle_state">Đang hiện %1$d%% ảnh đầu vào</string>
++    <string name="sampling_fold">Bộ lập lịch, seed và CFG</string>
++    <string name="sampling_seed_value">seed %1$s</string>
++    <string name="sampling_cfg_value">CFG %1$s</string>
++    <string name="sampling_shift_value">shift %1$s</string>
++    <string name="hint_wan14_seconds">Độ dài clip tính bằng giây, mỗi giây 16 khung hình. 1 đến 3. 1 giây ở 720x1280 mất khoảng 12 phút trên 8 Elite, và mỗi giây thêm lại lâu hơn giây trước: 3 giây ở 720p có thể mất một giờ.</string>
++    <string name="hint_wan13_seconds">Độ dài clip tính bằng giây, mỗi giây 16 khung hình. 0 đến 5, 0 là ảnh tĩnh. 2 giây ở 832x480 mất khoảng 2 phút trên 8 Elite, và mỗi giây thêm lại lâu hơn giây trước.</string>
++    <string name="knob_smooth">Chuyển động mượt</string>
++    <string name="knob_motion_fps">Số khung hình/giây</string>
++    <string name="hint_motion_fps">Đọc video dẫn động dày tới đâu. 24 là tốc độ gốc của Wan và đẹp nhất. 12 và 8 nhanh hơn nhưng chuyển động giật hơn: Chuyển động mượt sẽ lấp vào.</string>
++    <string name="knob_follow">Bám theo người</string>
++    <string name="hint_motion_follow">Vùng cắt di chuyển theo người ở mọi khung hình, nên người nhảy đi ngang phòng vẫn hiện to. Tắt: khung ở thẻ Video cắt mọi khung hình y như nhau.</string>
++    <string name="knob_align">Căn ảnh của tôi</string>
++    <string name="hint_motion_align">Cắt ảnh của bạn để người trong ảnh đứng đúng chỗ người nhảy bắt đầu, đúng cỡ người nhảy, để clip không mở đầu bằng hai người.</string>
++    <string name="knob_keep_audio">Giữ âm thanh</string>
++    <string name="knob_aspect">Tỉ lệ khung</string>
++    <string name="knob_seconds">Số giây</string>
++    <string name="knob_motion_mode">Chế độ chuyển động</string>
++    <string name="knob_hires_fix">Hires fix</string>
++    <string name="knob_upscale">Phóng to</string>
++    <string name="knob_add_objects">Thêm vật thể</string>
++    <string name="knob_drawing">Hình vẽ</string>
++    <string name="hint_motion_audio">Chép âm thanh của video dẫn động ở cùng đoạn vào clip.</string>
++    <string name="run_motion_nobody">Không tìm thấy người trong video dẫn động, nên vùng cắt đứng yên</string>
++    <string name="run_motion_align_none">Không tìm thấy người trong ảnh của bạn, nên ảnh được dùng theo khung hiện tại</string>
++    <string name="hint_wan_smooth">Gấp đôi số khung hình: thêm một khung giữa mỗi cặp, tạo trên NPU (IFRNet), nên 16 fps thành 32 và 24 thành 48. Thêm vài giây, không phải vài phút. Tối đa 1280x736 hoặc 736x1280. Cần Chuyển động mượt trong Model, Công cụ.</string>
++    <string name="knob_parts">Số phần</string>
++    <string name="knob_part_prompts">Prompt từng phần</string>
++    <string name="knob_keep_colours">Giữ màu</string>
++    <string name="hint_wan_parts">Clip dài hơn với tối đa 10 phần, mỗi phần dài bằng Số giây và bắt đầu từ khung cuối của phần trước. Mỗi phần mất thời gian bằng một clip.</string>
++    <string name="hint_wan_part_prompts">Điều gì xảy ra từ phần 2 trở đi, mỗi phần một dòng. Dòng trống hoặc thiếu sẽ lặp lại phần trước; phần 1 dùng nút Prompt.</string>
++    <string name="hint_wan_keep_colours">Giữ mọi phần theo màu của khung đầu, để clip dài không tối dần hoặc đỏ dần. Tắt đi nếu clip cần đổi ánh sáng.</string>
++    <string name="run_smooth_chip">Chuyển động mượt cần Snapdragon 8 Gen 3 trở lên. Clip giữ ở %1$s fps</string>
++    <string name="run_smooth_size">Chuyển động mượt dùng được tối đa 1280x736 hoặc 736x1280; %1$s lớn hơn. Clip giữ ở %2$s fps</string>
++    <string name="interp_about">Gấp đôi số khung hình/giây của clip Wan bằng cách thêm khung giữa mỗi cặp, cho công tắc Chuyển động mượt trên các nút video (IFRNet, MIT).</string>
++    <string name="models_delete_interp_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB. Nút video bật Chuyển động mượt sẽ hỏi lại nó.</string>
++    <string name="whole_body_about">Đọc cơ thể, tay và mặt của một người từ mọi khung hình cho chế độ Tư thế của Chuyển động theo mẫu (DWPose, Apache 2.0).</string>
++    <string name="models_delete_whole_body_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB. Chuyển động theo mẫu ở chế độ Tư thế sẽ hỏi lại nó.</string>
++    <string name="wan_follow_picture">Clip lấy tỉ lệ ảnh của bạn; các mục này đặt số điểm ảnh (cỡ 832x480 để thử nhanh, cỡ 1280x720 để mặt sắc nét).</string>
++    <!-- MiniMax H3 (npu/H3Node.kt), video with sound -->
++    <string name="video_model_h3">MiniMax H3 (có âm thanh)</string>
++    <string name="h3_about">Video có âm thanh: giọng nói, hiệu ứng âm thanh và nhạc, tạo cùng lúc với hình bởi MiniMax H3 (FastH3, 4 bước). Từ prompt, hoặc từ ảnh của bạn làm khung đầu. Khoảng 6 phút cho 3 giây ở 384x384 trên 8 Elite, 13 phút ở 832x480. Cần 8 Gen 3 trở lên, 12 GB RAM. Tải 17,5 GB; nếu đã cài Krea 2 thì dùng chung bộ mã hóa chữ 2,4 GB. Giấy phép MiniMax H3 Community License: không được dùng ở Liên minh châu Âu, Vương quốc Anh, Hàn Quốc hoặc Hoa Kỳ. Hãy dùng Wi-Fi.</string>
++    <string name="h3_ref_about">Video có âm thanh giữ chủ thể trong ảnh CỦA BẠN ở một cảnh mới: nối một ảnh vào reference của nút MiniMax H3 và nói điều gì xảy ra. Model tham chiếu của MiniMax H3 (Ref2VA, 4 bước); nó dùng các tệp khác của MiniMax H3, nên hãy cài MiniMax H3 trước. Mỗi lần một phần, và dùng khung đầu hoặc ảnh tham chiếu, không cả hai. Chậm hơn MiniMax H3 khoảng 1,5 đến 2,5 lần, vì có một LoRA 2 GB đi kèm mỗi lần chạy: chỉ dùng khi cần giữ chủ thể CỦA BẠN trong cảnh mới (clip 1,6 giây ở 384x384 mất khoảng 8 phút trên 8 Elite, so với 3 phút khi không có tham chiếu).</string>
++    <string name="h3_ref_slower">Đã nối ảnh tham chiếu: clip này chạy bằng MiniMax H3 Reference, chậm hơn MiniMax H3 thường khoảng 1,5 đến 2,5 lần (một LoRA 2 GB đi kèm mỗi lần chạy). Bỏ nối ảnh tham chiếu để clip nhanh hơn.</string>
++    <string name="mb_powered_h3">Powered by MiniMax H3</string>
++    <string name="licence_h3_title">Giấy phép MiniMax H3 Community License</string>
++    <string name="licence_h3_terms">MiniMax H3 do MiniMax làm và chia sẻ theo giấy phép MiniMax H3 Community License. Tải về nghĩa là bạn chấp nhận giấy phép đó. Tóm tắt:\n\n• Giấy phép không bao gồm việc dùng ở Liên minh châu Âu, Vương quốc Anh, Hàn Quốc hoặc Hoa Kỳ. Không tải hay dùng nó ở đó.\n• Mọi thứ bạn làm bằng nó và chia sẻ công khai phải ghi rõ là do AI tạo.\n• Clip của nó không được dùng để huấn luyện hay cải thiện model AI khác.\n• Áp dụng chính sách sử dụng chấp nhận được: không có gì trái pháp luật hay gây hại.\n\nNightmare hiện \"Powered by MiniMax H3\" ở nơi dùng model này.</string>
++    <string name="mb_powered_h3img">Powered by MiniMax-H3-Image</string>
++    <string name="licence_h3img_title">Giấy phép MiniMax-H3-Image Community License</string>
++    <string name="licence_h3img_terms">MiniMax-H3-Image do MiniMax làm và chia sẻ theo giấy phép MiniMax-H3-Image Community License. Tải về nghĩa là bạn chấp nhận giấy phép đó. Tóm tắt:\n\n• Giấy phép không bao gồm việc dùng ở Liên minh châu Âu, Vương quốc Anh, Hàn Quốc hoặc Hoa Kỳ. Không tải hay dùng nó ở đó.\n• Mọi thứ bạn làm bằng nó và chia sẻ công khai phải ghi rõ là do AI tạo.\n• Ảnh của nó không được dùng để huấn luyện hay cải thiện model AI khác.\n• Áp dụng chính sách sử dụng chấp nhận được: không có gì trái pháp luật hay gây hại.\n\nNightmare hiện \"Powered by MiniMax-H3-Image\" ở nơi dùng model này.</string>
++    <string name="licence_read">Đọc toàn bộ giấy phép</string>
++    <string name="licence_accept">Tôi đồng ý, tải về</string>
++    <string name="hint_h3_size">384x384 là nhanh nhất. Tối đa số điểm ảnh của 768x1344; cỡ lớn hơn thì được ít giây hơn (ghi chú bên dưới cho biết lúc nào). Không dưới 384: clip nhỏ hơn bị mất màu.</string>
++    <string name="hint_h3_seconds">Độ dài clip tính bằng giây, theo bước riêng của H3: 0,9 đến 5,2 (22 đến 124 khung hình ở 24 fps), và 10,1 ở 384x384 hoặc nhỏ hơn trên 8 Elite trở lên. 3,0 giây ở 384x384 mất khoảng 6 phút trên 8 Elite; cỡ càng lớn thì clip dài nhất càng ngắn.</string>
++    <string name="hint_prompt_h3">MiniMax H3 đọc prompt theo từng mục, như trong ví dụ: subject_definitions (ai xuất hiện và giọng ra sao: S1 là một phụ nữ ngoài ba mươi, giọng trầm, điềm tĩnh), detailed_description (cảnh, máy quay, độ dài, và lời nói thành tiếng dạng &lt;d&gt;[English] Hello there.&lt;/d&gt;, ngôn ngữ nào cũng được), overall_soundscape (âm thanh: mưa trên cửa sổ) và non_diegetic_music (nhạc nền, hoặc N/A nếu không có). Ghi N/A ở một mục để bỏ nó. Prompt một dòng đơn giản cũng được, khi đó không có lời nói và không có nhạc.</string>
++    <!-- Heat on a video render (BatteryHeat.kt) -->
++    <string name="heat_title">Nhiệt độ</string>
++    <string name="heat_note">Tạo video giữ bộ xử lý bận rộn trong nhiều phút và máy sẽ nóng. Chip tự bảo vệ được; pin thì không, và nhiệt trên khoảng 45 °C làm pin chai nhanh hơn. Nhật ký chạy sẽ cảnh báo khi pin ấm.</string>
++    <string name="heat_pause">Tạm dừng video khi pin nóng</string>
++    <string name="heat_pause_hint">Việc tạo video sẽ chờ giữa các bước khi pin đạt nhiệt độ bên dưới và chạy tiếp khi mát hơn 5 °C. Chậm hơn trong phòng ấm, nhưng đỡ hại pin. Không áp dụng cho Neodragon, vì clip của nó chỉ mất vài giây.</string>
++    <string name="heat_pause_at">Tạm dừng ở</string>
++    <string name="heat_pause_at_hint">40 °C tốt nhất cho pin và tạm dừng nhiều nhất; 50 °C tạm dừng ít nhất, và trên 45 °C pin chai nhanh hơn.</string>
++    <string name="gpu_title">GPU</string>
++    <string name="gpu_note">Cho máy có NPU không chạy được model DiT, và cho ai muốn thử chip đồ họa.</string>
++    <string name="dit_v69_npu">Thử NPU cho model DiT (thử nghiệm)</string>
++    <string name="dit_v69_npu_hint">Trên chip này NPU luôn bị treo với các model này, nên chúng chạy trên GPU hoặc CPU. Mục này thử lại. Nếu việc tạo đứng yên, bấm Hủy: app sẽ tắt mục này và lần Chạy tới dùng GPU hoặc CPU.</string>
++    <string name="dit_gpu">Dùng GPU cho model DiT</string>
++    <string name="dit_gpu_hint">FLUX.2 Klein 4B tạo trên chip đồ họa (Adreno) thay vì NPU. Máy đời cũ hơn 8 Gen 2 luôn dùng nó cho Klein 4B dù mục này đặt thế nào: ở đó nó thay cho CPU, vốn mất tới 20 phút một ảnh. Tải thêm một engine (23 MB) và model Q4_0. Chậm hơn NPU chạy tốt; màn hình vẫn phản hồi trong lúc tạo.</string>
++    <string name="dit_taesd">Bộ giải mã nhanh trên GPU</string>
++    <string name="dit_taesd_hint">Chuyển ảnh đã xong thành điểm ảnh bằng một bộ giải mã nhỏ trong khoảng 15 giây ở 1024x1024, gần giống bộ đầy đủ. Tắt thì dùng bộ giải mã đầy đủ của model, mất vài phút ở đó.</string>
++    <string name="speed_title">Tốc độ</string>
++    <string name="speed_note">Tạo nhanh hơn, đổi lại mất chút chi tiết.</string>
++    <string name="dit_spectrum">Dự đoán một số bước (Anima, MOSS-Image, từ 8 bước trở lên)</string>
++    <string name="dit_spectrum_hint">Sau 4 bước đầu, một số bước được dự đoán từ các bước trước thay vì chạy thật. Nhanh hơn khoảng 15 đến 30 phần trăm, vẫn ảnh đó nhưng mềm hơn chút. Lần tạo dưới 8 bước không bị thay đổi.</string>
++    <string name="run_heat_start">Pin đang ở %1$s °C trước clip này. Tạo video dài làm máy nóng, và nhiệt làm chai pin: đừng cắm sạc, tránh nắng, và dừng nếu máy nóng tới mức khó cầm. Cài đặt, Hiệu năng có thể tạm dừng việc tạo khi pin nóng</string>
++    <string name="run_heat_paused">Đã tạm dừng: pin đang ở %1$s °C. Clip sẽ chạy tiếp khi nguội xuống %2$s °C</string>
++    <string name="run_heat_end">Pin đã lên tới %1$s °C trong clip này. Hãy để máy nguội trước clip tiếp theo</string>
++    <!-- Wan Part prompts readout (canvas/PartPromptsNote.kt) -->
++    <string name="part_prompts_placeholder">Mỗi dòng cho một phần sau phần đầu, ví dụ:\ncô ấy quay lại và đi về phía máy quay\ncô ấy dừng lại và mỉm cười\nDòng trống sẽ lặp lại phần trước.</string>
++    <string name="part_readout_main">Phần %1$d: %2$s (nút Prompt)</string>
++    <string name="part_readout_line">Phần %1$d: %2$s</string>
++    <string name="part_readout_same">Phần %1$d: giống phần %2$d</string>
++    <string name="part_readout_unused">%1$d dòng nằm sau phần cuối và sẽ không được dùng. Đặt Số phần là %2$d để dùng chúng</string>
++    <string name="flow_no_snapdragon">%1$s không phải chip Snapdragon. Luồng này cần NPU Snapdragon.</string>
++    <string name="models_no_snapdragon">%1$s cần NPU Snapdragon, và %2$s không phải chip Snapdragon</string>
++    <string name="device_no_snapdragon">⚠ %1$s không phải chip Snapdragon, nên không có NPU Hexagon. Các model tải về cần nó. Model SDXL MNN hoặc SD 1.5 CPU đã nhập vẫn tạo được Chữ thành ảnh và Ảnh thành ảnh trên GPU hoặc CPU.</string>
++    <string name="run_end_title">Khi một lần chạy kết thúc</string>
++    <string name="run_end_note">Cho các lần tạo lâu: nghe báo khi xong, và thấy trong thông báo khi Nightmare chạy nền.</string>
++    <string name="run_sound">Âm báo khi chạy xong</string>
++    <string name="run_sound_hint">Các lần chạy từ 15 giây trở lên. Lần chạy bạn hủy sẽ kết thúc lặng lẽ.</string>
++    <string name="run_sound_done">Hoàn tất</string>
++    <string name="run_sound_failed">Thất bại</string>
++    <string name="run_sound_choose">Chọn</string>
++    <string name="run_sound_default">Âm thông báo mặc định</string>
++    <string name="run_end_channel">Đã chạy xong</string>
++    <string name="run_end_done">Đã chạy xong trong %1$s</string>
++    <string name="run_end_failed">Chạy thất bại sau %1$s</string>
++    <string name="run_moss_layout">đang tạo theo bố cục</string>
++    <string name="run_auto_retry">app đã tự điều chỉnh cho máy này. Chạy thêm một lần</string>
++    <string name="run_layout_outside">các khung bố cục nằm ngoài ảnh. Kéo chúng vào trong ảnh</string>
++    <string name="layout_tab">Bố cục</string>
++    <string name="layout_note">Vẽ một khung cho mỗi thứ trong ảnh và nói nó là gì. Prompt mô tả cả ảnh. Kéo ở chỗ trống để vẽ khung, kéo khung để di chuyển, kéo chấm ở góc để đổi cỡ. Viền tự bám vào giữa ảnh và vào các khung khác.</string>
++    <string name="layout_note_inpaint">Vẽ một khung ở chỗ mỗi thứ mới sẽ xuất hiện và nói nó là gì. Mọi khung đều được vẽ lại, như thể bạn đã tô nó trong mặt nạ, nên chỉ cần khung là đủ. Prompt mô tả cả ảnh sau khi sửa. Để sửa sạch, giữ Denoise ở 1.</string>
++    <string name="layout_object">Vật thể</string>
++    <string name="layout_character">Nhân vật</string>
++    <string name="layout_text">Chữ</string>
++    <string name="layout_add_box">Thêm khung</string>
++    <string name="layout_clear">Xóa</string>
++    <string name="layout_clear_title">Xóa bố cục?</string>
++    <string name="layout_clear_body">Cả %1$d khung và nội dung của chúng sẽ bị xóa. Prompt vẫn giữ.</string>
++    <string name="layout_box_hint">Có gì trong khung %1$d: loại, và trông nó thế nào. Được ghi vào prompt cho phần đó của ảnh.</string>
++    <string name="layout_box_title">Khung %1$d</string>
++    <string name="layout_delete_box">Xóa khung %1$d</string>
++    <string name="layout_kind">Nó là gì</string>
++    <string name="layout_caption">Trông nó thế nào</string>
++    <string name="layout_words">Chữ chính xác</string>
++    <string name="layout_words_needed">Khung chữ cần có chữ</string>
++    <string name="shell_ram_chip">RAM trống %1$s / %2$s GB · CPU %3$s° GPU %4$s° NPU %5$s° Pin %6$s°</string>
++    <string name="chip_temps">Hiện nhiệt độ của chip</string>
++    <string name="chip_temps_hint">Dòng RAM hiện CPU, GPU và NPU (cảm biến nóng nhất của mỗi loại) thay vì pin. Cảnh báo nhiệt vẫn theo pin.</string>
++    <string name="dit_area_too_big">%1$dx%2$d vượt quá mức model này tạo được trên điện thoại. Giữ ở %3$dx%4$d điểm ảnh hoặc ít hơn, tỉ lệ nào cũng được: 3840x2160 (4K) vẫn vừa.</string>
++    <string name="results_run_log">Nhật ký chạy</string>
++    <string name="filter_title">Bộ lọc nội dung</string>
++    <string name="filter_note">Ẩn kết quả khỏa thân trước khi hiện hoặc lưu.</string>
++    <string name="filter_switch">Lọc ảnh khỏa thân</string>
++    <string name="filter_switch_hint">Mọi ảnh và video đều được kiểm tra ngay trên máy. Cái nào bị bộ lọc gắn cờ sẽ dừng lần Chạy và hiện ghi chú thay vào.</string>
++    <string name="filter_about">Chấm điểm khỏa thân cho mỗi kết quả ngay trên máy, dùng cho bộ lọc nội dung (OpenNSFW2, MIT, dựa trên open_nsfw của Yahoo).</string>
++    <string name="models_delete_filter_body">Giải phóng %1$d MB. Muốn có lại phải tải %2$d MB. Khi bộ lọc nội dung đang bật, lần Chạy tới sẽ hỏi lại nó.</string>
++    <string name="dup_title">Tệp model trùng lặp</string>
++    <string name="dup_body">Các model dùng cùng một tệp (bộ mã hóa chữ, VAE) có thể mỗi cái giữ một bản. Một bản được giữ lại và các model khác đọc nó.</string>
++    <string name="dup_action">Tìm bản trùng</string>
++    <string name="dup_none">Không có bản trùng.</string>
++    <string name="dup_confirm">Xóa %1$d MB bản sao thừa?</string>
++    <string name="dup_confirm_body">Mọi model vẫn chạy bình thường: chúng đọc bản được giữ. Sau này xóa model đang giữ nó thì tệp sẽ chuyển cho các model khác.</string>
++    <string name="exit_busy_title">Thoát Nightmare?</string>
++    <string name="exit_busy_body">Vẫn còn việc tải hoặc tạo đang chạy. Để nó chạy nền, hoặc dừng nó rồi thoát.</string>
++    <string name="exit_keep_running">Tiếp tục chạy</string>
++    <string name="exit_stop_and_exit">Dừng và thoát</string>
++    <string name="notification_free_memory">Giải phóng bộ nhớ</string>
++    <string name="notification_exit">Thoát</string>
++</resources>
+diff --git a/app/src/main/res/values-zh/strings.xml b/app/src/main/res/values-zh/strings.xml
+index 00911bb..a2d97ff 100644
+--- a/app/src/main/res/values-zh/strings.xml
++++ b/app/src/main/res/values-zh/strings.xml
+@@ -187,6 +187,7 @@
+     <string name="upscale_scale_too_big">这个倍数会超过 %1$d 像素，请选小一点的</string>
+     <string name="translate_ru">俄语 → 英语</string>
+     <string name="translate_zh">中文 → 英语</string>
++    <string name="translate_vi">越南语 → 英语</string>
+     <string name="translate_failed">翻译失败：%1$s</string>
+     <string name="translate_action">翻译成英文</string>
+     <string name="translate_undo">撤销翻译</string>
+@@ -200,7 +201,7 @@
+     <string name="translate_about">Mozilla 的 Firefox Translations 模型，在手机上离线运行。</string>
+     <string name="translate_needs_title">翻译需要下载模型</string>
+     <string name="translate_needs_body">%1$s 在手机上离线运行。下载（%2$s）？下载完成后提示词会立即翻译。</string>
+-    <string name="translation_note">提示词输入框上的 文A 按钮可将俄文或中文译成英文，SD 1.5 和 SDXL 只能读懂英文。数据不会离开手机。</string>
++    <string name="translation_note">提示词输入框上的 文A 按钮可将俄文、中文或越南文译成英文，SD 1.5 和 SDXL 只能读懂英文。数据不会离开手机。</string>
+     <string name="models_folder">模型文件夹</string>
+     <string name="models_folder_note">下载和导入的模型存放的位置。Download/Nightmare 可在文件管理器中看到，卸载应用后仍会保留；需要“所有文件访问权限”，仅在选择它时才会请求。</string>
+     <string name="models_folder_app">应用存储（私有）</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index b308bf0..e495574 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -210,6 +210,7 @@
+     <string name="upscale_scale_too_big">That size would pass %1$d px. Pick a smaller one</string>
+     <string name="translate_ru">Russian → English</string>
+     <string name="translate_zh">Chinese → English</string>
++    <string name="translate_vi">Vietnamese → English</string>
+     <string name="translate_failed">Translation failed: %1$s</string>
+     <string name="translate_action">Translate to English</string>
+     <string name="translate_undo">Undo translation</string>
+@@ -223,7 +224,7 @@
+     <string name="translate_about">Mozilla\'s Firefox Translations model, run offline on this phone.</string>
+     <string name="translate_needs_title">Translating needs a model</string>
+     <string name="translate_needs_body">%1$s runs on this phone, offline. Download it (%2$s)? The prompt is translated as soon as it lands.</string>
+-    <string name="translation_note">The 文A button on a prompt box turns Russian or Chinese into English. SD 1.5 and SDXL only read English. Nothing leaves the phone.</string>
++    <string name="translation_note">The 文A button on a prompt box turns Russian, Chinese or Vietnamese into English. SD 1.5 and SDXL only read English. Nothing leaves the phone.</string>
+     <string name="models_folder">Models folder</string>
+     <string name="models_folder_note">Where downloaded and imported models are kept. Download/Nightmare can be seen by file managers and survives uninstalling the app; it needs All files access, asked only if you choose it.</string>
+     <string name="models_folder_app">App storage (private)</string>
+diff --git a/app/src/main/res/xml/locales_config.xml b/app/src/main/res/xml/locales_config.xml
+index 17651b1..7771d83 100644
+--- a/app/src/main/res/xml/locales_config.xml
++++ b/app/src/main/res/xml/locales_config.xml
+@@ -6,4 +6,5 @@
+     <locale android:name="ru" />
+     <locale android:name="zh" />
+     <locale android:name="ja" />
++    <locale android:name="vi" />
+ </locale-config>
+diff --git a/app/src/test/java/com/abrah/nightmare/PromptTranslateTest.kt b/app/src/test/java/com/abrah/nightmare/PromptTranslateTest.kt
+index e5cee7e..13a8e02 100644
+--- a/app/src/test/java/com/abrah/nightmare/PromptTranslateTest.kt
++++ b/app/src/test/java/com/abrah/nightmare/PromptTranslateTest.kt
+@@ -41,4 +41,18 @@ class PromptTranslateTest {
+         // ⚠ The tag carries no Cyrillic, so `translate` leaves it as typed.
+         assertNull(PromptTranslate.detect(text[1].core))
+     }
++
++    @Test
++    fun vietnameseIsToldApartByItsMarks() {
++        assertEquals(PromptTranslate.Source.VI, PromptTranslate.detect("nữ thần, tóc dài, 8k"))
++        assertEquals(PromptTranslate.Source.VI, PromptTranslate.detect("áo dài trắng"))
++        // ⚠ One letter only Vietnamese uses is enough...
++        assertEquals(PromptTranslate.Source.VI, PromptTranslate.detect("đẹp"))
++        // ...but one accent French shares is not: no button under "café".
++        assertNull(PromptTranslate.detect("a café at night, 8k"))
++        // ⚠ Combining marks (some keyboards) read the same as precomposed letters.
++        assertEquals(PromptTranslate.Source.VI, PromptTranslate.detect("tóc da\u0300i"))
++        // Chinese and Russian still win when their script is there.
++        assertEquals(PromptTranslate.Source.ZH, PromptTranslate.detect("汉服, tóc dài"))
++    }
+ }
